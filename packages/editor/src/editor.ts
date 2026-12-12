@@ -748,7 +748,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     try { await update?.(); } catch (error) { await restoreSnapshot(previous, scroll); throw error; }
     outlineSelection(command?.kind === "replace");
     remember(undo, previous); clearHistory(redo); await activeView()?.whenRendered({ visibleOnly: true }); focus(scroll); updateToolbar(); report("Document changed.");
-    await changed({ ...(edit ? { edit } : {}), before: beforeQuery, get paragraphs() { return beforeQuery.paragraphs().all(); } });
+    await changed({ before: beforeQuery, get paragraphs() { return beforeQuery.paragraphs().all(); }, ...(edit ? { edit } : {}) });
     await reviewPanel?.refresh();
     return change;
   }
