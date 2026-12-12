@@ -1,6 +1,6 @@
 import { createEditor, type EditorChange, type EditorMode, type EditorOptions, type EditorSynchronization, type WordEditor } from "./editor.js";
 import { textBlockId, type DocumentParagraph, type DocumentQuery } from "@onodocs/sdk";
-import { replayCollaborationChanges, CollaborationAccessError, decodeCollaborationBytes, encodeCollaborationBytes, type CollaborationMutation, type CollaborationOperation, type CollaborationRange, type CollaborationReply, type CollaborationRequest, type CollaborationSnapshot } from "@onodocs/sdk/collaboration";
+import { previewCollaborationReplay, replayCollaborationChanges, CollaborationAccessError, decodeCollaborationBytes, encodeCollaborationBytes, type CollaborationMutation, type CollaborationOperation, type CollaborationRange, type CollaborationReply, type CollaborationRequest, type CollaborationSnapshot } from "@onodocs/sdk/collaboration";
 
 export interface CollaborationDraft {
   readonly shared: CollaborationSnapshot & { readonly bytes: string };
@@ -167,8 +167,15 @@ export async function openCollaborativeEditor(options: CollaborativeEditorOption
       const saved = reply.status === "saved" ? outgoing : undefined;
       const incoming = saved ? saved.later || saved.bytes !== received.bytes : !draft && received.token !== displayedToken;
       let displayToken: string | undefined;
-      await editor.synchronize(async prepared => {
+      let replacementText = incoming && !saved?.later && displayedToken === request.token ? received.replacementText : undefined;
+      const accept: Parameters<WordEditor["synchronize"]>[0] = async prepared => {
         await changes;
+        const preview = replacementText !== undefined && saved && draft?.later && draft.following
+          ? await previewCollaborationReplay(editor.document!, received, draft.following, lifetime.signal) : undefined;
+        if (replacementText !== undefined && saved && draft?.later && !preview) {
+          replacementText = undefined;
+          return;
+        }
         accessRevoked = false;
         shared = received;
         if (outgoing && !saved && (reply.status === "conflict" || reply.status === "forbidden")) state = reply.status;
@@ -179,7 +186,10 @@ export async function openCollaborativeEditor(options: CollaborativeEditorOption
         if (saved) {
           let pending: CollaborationDraft | undefined;
           if (draft?.later) {
-            if (!prepared) pending = newDraft(draft.bytes, draft.following);
+            if (preview) {
+              shifts = preview.shifts;
+              pending = newDraft(preview.bytes, preview.operations);
+            } else if (!prepared) pending = newDraft(draft.bytes, draft.following);
             else {
               const replay = draft.following && await replayCollaborationChanges(prepared, shared.identity, draft.following, shifts ?? []);
               if (!replay) { state = "conflict"; return synchronization(); }
@@ -192,12 +202,15 @@ export async function openCollaborativeEditor(options: CollaborativeEditorOption
           draft = pending;
         }
         state = draft ? "pending" : "connected";
-        if (prepared || saved) {
+        if (prepared || saved || replacementText !== undefined) {
           undoDrafts.length = redoDrafts.length = 0;
           displayToken = shared.token;
         }
+        if (replacementText !== undefined) return { ...synchronization(preview?.bytes ?? shared.bytes), ...(shifts && { shifts }), replacementText };
         return prepared ? { prepared, allowedModes: modes(), ...(shifts && { shifts }) } : synchronization();
-      }, incoming ? decodeCollaborationBytes(received.bytes) : undefined);
+      };
+      if (replacementText !== undefined) await editor.synchronize(accept);
+      if (replacementText === undefined) await editor.synchronize(accept, incoming ? decodeCollaborationBytes(received.bytes) : undefined);
       if (displayToken) displayedToken = displayToken;
     } catch (error) {
       if (disposed) return;

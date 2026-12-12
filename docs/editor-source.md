@@ -41,6 +41,8 @@ For live editing with the optional AI Agent, run `npm ci` and `npm run example:a
 
 Use `EditorOptions.onChange` to receive each change with its saved DOCX bytes. Use `onDraft` when you need the operation immediately, for example to record its position before a later edit moves the selection. Its third argument is a promise for the DOCX at that edit. Write snapshots in change order and handle rejected writes. The [collaboration client](../packages/editor/src/collaboration.ts) manages this callback for shared sessions.
 
+For a peer edit the collaboration client can verify a text replacement against the full server copy and update the open document in place. If you type while a save is in flight, it keeps the outstanding request intact and saves your newer changes separately. When edits overlap and cannot be replayed safely, your local draft remains available for download.
+
 ## Choose what to change
 
 When your site declares remote web fonts, use `previewFontFamily` to map a requested font name to a local CSS font family for typing and previews. The editor keeps the original font name for formatting, page rendering, copy and export.

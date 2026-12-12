@@ -93,6 +93,7 @@ export interface EditorOperationOptions {
 export interface EditorSynchronization {
   readonly prepared?: BrowserDocument;
   readonly shifts?: readonly import("@onodocs/sdk/collaboration").CollaborationShift[];
+  readonly replacementText?: string;
   readonly bytes?: Uint8Array<ArrayBuffer>;
   readonly allowedModes?: readonly EditorMode[];
 }
@@ -3185,6 +3186,17 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     },
     get view() { return activeView(); },
     async synchronize(load, incoming) {
+      async function applyReplacement(next: EditorSynchronization): Promise<boolean> {
+        const shift = next.shifts?.length === 1 ? next.shifts[0] : undefined;
+        if (shift?.kind !== "replace" || !next.bytes || typeof next.replacementText !== "string" ||
+            next.replacementText.length !== shift.length) return false;
+        const paragraph = paragraphs()[shift.paragraph];
+        if (!paragraph) return false;
+        const at = (offset: number) => ({ paragraphId: paragraph.id, offset });
+        return requireDocument().tryApplyTextSnapshot(next.bytes, {
+          selection: { start: at(shift.start), end: at(shift.end) }, text: next.replacementText,
+        }, { signal: lifetime.signal });
+      }
       let prepared = incoming && await prepare(incoming, lifetime.signal);
       const commit = async () => {
         if (composing) return;
@@ -3214,7 +3226,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
           if (next.prepared) {
             resetPointerTools();
             await present(next.prepared);
-          } else await mount(next.bytes!);
+          } else if (!await applyReplacement(next)) await mount(next.bytes!);
           clearHistory(undo); clearHistory(redo); formatting = {};
           const all = paragraphs();
           const shifted = (index: number, offset: number) => {
