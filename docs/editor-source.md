@@ -43,6 +43,8 @@ Use `EditorOptions.onChange` to receive each change with its saved DOCX bytes. U
 
 ## Choose what to change
 
+When your site declares remote web fonts, use `previewFontFamily` to map a requested font name to a local CSS font family for typing and previews. The editor keeps the original font name for formatting, page rendering, copy and export.
+
 For branding and host actions, start with `EditorOptions`: select the toolbar tools, fonts, and styles, provide custom ribbon commands, and set the `--onodocs-*` CSS properties on the editor element. See the [EditorOptions declaration](../packages/editor/src/editor.ts) and the [integration guide](https://onodocs.com/developers/document-workflows/).
 
 | Source | Purpose |

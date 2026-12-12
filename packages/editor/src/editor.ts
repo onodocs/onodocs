@@ -54,6 +54,7 @@ export interface EditorOptions {
   readonly document?: BrowserOptions;
   readonly toolbar?: readonly string[] | false;
   readonly fonts?: readonly string[];
+  readonly previewFontFamily?: (family: string) => string;
   readonly writing?: EditorWritingOptions;
   readonly dictation?: EditorDictationOptions;
   readonly protection?: EditorProtectionOptions;
@@ -149,6 +150,7 @@ function selectionIndex(entry: Snapshot, side: "start" | "end"): number {
 }
 
 export function createEditor(options: EditorOptions): WordEditor {
+  const previewFontFamily = options.previewFontFamily ?? ((family: string) => family);
   const formDefinition = options.form ? createFormDefinition(options.form) : undefined;
   let documentForm: DocumentForm | undefined;
   let mode = options.mode ?? (options.readOnly ? "view" : "edit");
@@ -612,7 +614,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     styleList?.querySelectorAll<HTMLButtonElement>("[data-style-id]").forEach(button => button.setAttribute("aria-pressed", String(button.dataset.styleId === values.style)));
     if (stylePane) stylePane.hidden = mode !== "edit";
     host.toggleAttribute("data-styles-pane", !!stylePane && mode === "edit");
-    input.style.fontFamily = values.font; input.style.fontSize = `${values.size}pt`;
+    input.style.fontFamily = previewFontFamily(values.font); input.style.fontSize = `${values.size}pt`;
   }
   function currentFormatting(): TextFormatting {
     const p = doc?.content.get(selection?.start.paragraphId ?? "");
@@ -1415,7 +1417,8 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
   function styleCard(button: HTMLElement, item: DocumentParagraphStyle): void {
     const sample = document.createElement("span"), name = document.createElement("span"), format = item.formatting, theme = doc?.content.first()?.theme;
     sample.className = "style-sample"; sample.textContent = "AaBbCc";
-    sample.style.fontFamily = (format?.fontTheme ? theme?.fonts?.[format.fontTheme === "major" ? "heading" : "body"] : undefined) ?? format?.fontFamily ?? "Calibri"; sample.style.fontSize = `${Math.min(24, Math.max(12, format?.fontSize ?? (item.headingLevel ? 22 - item.headingLevel : 14)))}px`;
+    const family = (format?.fontTheme ? theme?.fonts?.[format.fontTheme === "major" ? "heading" : "body"] : undefined) ?? format?.fontFamily ?? "Calibri";
+    sample.style.fontFamily = previewFontFamily(family); sample.style.fontSize = `${Math.min(24, Math.max(12, format?.fontSize ?? (item.headingLevel ? 22 - item.headingLevel : 14)))}px`;
     sample.style.fontWeight = format?.bold || !format && item.headingLevel ? "bold" : "normal"; sample.style.fontStyle = format?.italic ? "italic" : "normal"; sample.style.color = (format?.colorTheme ? theme?.colors?.[format.colorTheme] : undefined) ?? format?.color ?? "inherit";
     name.className = "style-name"; name.textContent = item.name; button.replaceChildren(sample, name); button.title = item.name;
   }
@@ -1488,7 +1491,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
   function themePreview(form: HTMLFormElement, theme: typeof documentThemes[number]): void {
     let preview = form.querySelector<HTMLElement>(".theme-preview");
     if (!preview) { preview = document.createElement("div"); preview.className = "theme-preview"; form.append(preview); }
-    const title = document.createElement("strong"), body = document.createElement("span"), swatches = document.createElement("span"); title.textContent = "Document heading"; title.style.fontFamily = theme.fonts.heading; title.style.color = theme.colors.accent1; body.textContent = "A paragraph of text in your document."; body.style.fontFamily = theme.fonts.body; body.style.color = theme.colors.dark1; swatches.className = "theme-swatches";
+    const title = document.createElement("strong"), body = document.createElement("span"), swatches = document.createElement("span"); title.textContent = "Document heading"; title.style.fontFamily = previewFontFamily(theme.fonts.heading); title.style.color = theme.colors.accent1; body.textContent = "A paragraph of text in your document."; body.style.fontFamily = previewFontFamily(theme.fonts.body); body.style.color = theme.colors.dark1; swatches.className = "theme-swatches";
     for (const color of [theme.colors.accent1, theme.colors.accent2, theme.colors.accent3, theme.colors.accent4, theme.colors.accent5, theme.colors.accent6]) { const swatch = document.createElement("span"); swatch.style.background = color; swatches.append(swatch); }
     preview.replaceChildren(title, body, swatches);
   }
@@ -1512,7 +1515,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       { name: "bind", label: "Use theme fonts in default and heading styles", type: "checkbox", value: "true" }
     ], values => result.execute({ kind: "batch", commands: documentThemeCommands(requireDocument().paragraphStyles().all(), { kind: "theme", fonts: { heading: values.heading!, body: values.body! } }, values.bind === "true", false) }), undefined, form => {
       const heading = form.querySelector<HTMLInputElement>('[name="heading"]')!, body = form.querySelector<HTMLInputElement>('[name="body"]')!, preset = form.querySelector<HTMLSelectElement>('[name="preset"]')!;
-      const update = () => { heading.style.fontFamily = heading.value; body.style.fontFamily = body.value; }; update();
+      const update = () => { heading.style.fontFamily = previewFontFamily(heading.value); body.style.fontFamily = previewFontFamily(body.value); }; update();
       preset.addEventListener("change", () => { const font = documentFontSets[Number(preset.value)]; if (font) { heading.value = font.heading; body.value = font.body; update(); } });
       for (const input of [heading, body]) input.addEventListener("input", () => { preset.value = "custom"; update(); });
     });
@@ -2453,7 +2456,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
         selectedDrawing = drawing?.id; const anchor = drawing && requireDocument().content.within(drawing).closest("paragraph").first(); if (anchor) selection = { start: anchor.selection.start, end: anchor.selection.start }; focus(); outlineSelection(); updateToolbar();
       }
       selectRibbon("Shape Format");
-    }, undefined, wordArtGallery);
+    }, undefined, element => wordArtGallery(element, previewFontFamily));
   });
   button("diagram", "Diagram", () => { const snapshot = requireDocument().snapshot(), target = requireSelection().end.paragraphId; return form("Insert diagram", [
     { name: "layout", label: "Layout", value: "process", choices: [{ value: "process", label: "Process" }, { value: "cycle", label: "Cycle" }, { value: "hierarchy", label: "Hierarchy" }] },
