@@ -28,7 +28,7 @@ import { diagramContent, diagramGallery } from "./editor-diagrams.js";
 import { shapeCatalog, shapeGallery } from "./editor-shapes.js";
 import { documentStyleSets, documentSpacingSets, documentStyleCommands, documentThemes, documentFontSets, documentThemeCommands, themeColorLabels, coverPageDesigns, coverPageParagraphs, defaultDesignCommands, type DefaultDocumentDesign } from "./editor-design.js";
 import { showBookmarks } from "./editor-bookmarks.js";
-import { openDocument, type BrowserDocument, type BrowserDocumentState, type BrowserOptions } from "@onodocs/sdk/browser";
+import { openDocument, requiresReviewReplacement, type BrowserDocument, type BrowserDocumentState, type BrowserOptions } from "@onodocs/sdk/browser";
 import { createSelectionPane } from "./editor-selection.js";
 import { createOutline } from "./editor-outline.js";
 import { createNavigationPane } from "./editor-navigation.js";
@@ -692,11 +692,6 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     if (tableStyles) { tableStyles.replaceChildren(new Option("No table style", "")); for (const style of doc.tableStyles()) tableStyles.add(new Option(style.name, style.id)); }
     await reviewPanel?.refresh();
   }
-  function needsReviewReplacement(command: Extract<EditorCommand, { kind: "replace" }>, review: import("@onodocs/sdk").DocumentReview): boolean {
-    const { start, end } = requireSelection();
-    if (start.paragraphId !== end.paragraphId || command.paragraphBreaks && command.text.includes("\n")) return true;
-    return review.revisions.some(revision => revision.selection?.start.paragraphId === start.paragraphId || revision.selection?.end.paragraphId === start.paragraphId);
-  }
   async function apply(command: EditorCommand | undefined, update?: () => void | Promise<void>, scroll = true): Promise<import("@onodocs/sdk").DocumentEditResult | import("@onodocs/sdk").DocumentReviewResult | undefined> {
     let change: import("@onodocs/sdk").DocumentEditResult | import("@onodocs/sdk").DocumentReviewResult | undefined;
     editable(); const previous = await snapshot(), beforeQuery = requireDocument().snapshot(), edit = command ? { ...command, selection: requireSelection() } as DocumentEdit : undefined;
@@ -709,7 +704,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
         const range = requireSelection(), all = paragraphs(), index = all.findIndex(p => p.id === range.start.paragraphId), endIndex = all.findIndex(p => p.id === range.end.paragraphId);
         change = await requireDocument().review({ kind: "trackedFormat", selection: range, formatting: command.formatting, identity: options.review!.identity() });
         selection = { start: { ...range.start, paragraphId: paragraphs()[index]!.id }, end: { ...range.end, paragraphId: paragraphs()[endIndex]!.id } };
-      } else if (review && command.kind === "replace" && (review.tracking || review.comments.length || review.revisions.length && needsReviewReplacement(command, review))) {
+      } else if (review && command.kind === "replace" && requiresReviewReplacement(review, requireSelection(), command)) {
         const range = requireSelection(), index = paragraphs().findIndex(p => p.id === range.start.paragraphId);
         change = await requireDocument().review(review.tracking ? { kind: "trackedReplace", selection: range, text: command.text, identity: options.review!.identity() } : { kind: "replaceText", selection: range, text: command.text, paragraphBreaks: command.paragraphBreaks === true });
         const lines = !review.tracking && command.paragraphBreaks === true ? command.text.split("\n") : [command.text], caret = { paragraphId: paragraphs()[index + lines.length - 1]!.id, offset: (lines.length === 1 ? range.start.offset : 0) + lines.at(-1)!.length }; selection = { start: caret, end: caret };
