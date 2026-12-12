@@ -655,7 +655,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     let loading: CanvasDocument | undefined;
     const onProgress: BrowserOptions["onProgress"] = progress => {
       options.document?.onProgress?.(progress);
-      if (!loading && !disposed && !signal.aborted && progress.stage === "layout" && progress.document.pages.length)
+      if (!loading && !disposed && !signal.aborted && progress.stage !== "ready" && progress.document.pages.length)
         loading = mountCanvas(progress.document);
     };
     const next = await prepare(bytes, signal, doc ? undefined : onProgress);
