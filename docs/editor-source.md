@@ -8,13 +8,13 @@ The Editor uses the separately licensed `@onodocs/sdk` and `@onodocs/canvas` pac
 
 ## Build and install
 
-Use Node.js 22.18 or newer. From this repository's root, run:
+Use Node.js 22.18 or newer. This branch requires matching SDK and Canvas builds for draft snapshots, text replay and incremental layout. Supply both local archives when working with unreleased builds. After a compatible release is available, the default build can use the published packages.
 
 ```sh
 npm --prefix packages/editor run build
 ```
 
-The build installs dependencies, compiles TypeScript and declarations, and packs the Editor under `~/.tmp/onodocs/editor-source/`. It prints the resulting package path and an `npm install` command for your application. Dependencies and generated files stay outside this checkout. No repository-wide setup is required. The build uses published SDK and Canvas packages; a private engine checkout is not required.
+The build installs dependencies, compiles TypeScript and declarations, and packs the Editor under `~/.tmp/onodocs/editor-source/`. It prints the resulting package path and an `npm install` command for your application. Dependencies and generated files stay outside this checkout. No repository-wide setup is required. The default build resolves its SDK and Canvas dependencies from npm.
 
 Install the printed archive in your application. To try it with this repository's samples without changing their dependency lockfile, run `npm install --no-save --package-lock=false /path/to/onodocs-editor.tgz`, then `npm start`. Run `npm ci` to return the samples to published dependencies. The public entry points remain:
 
@@ -36,6 +36,10 @@ npm --prefix packages/editor run build -- --sdk /path/to/sdk.tgz --canvas /path/
 Add `--out /path/to/archives` to choose where the completed archive is written. Those overrides apply to the local build. The packed Editor still declares the dependency versions from its source `package.json`.
 
 For live editing with the optional AI Agent, run `npm ci` and `npm run example:agent:watch` from the repository root. Open `http://127.0.0.1:5198/`; changes in `packages/editor/src` rebuild and reload automatically. Set `OPENAI_API_KEY` in the server environment to use the agent.
+
+## Observe edits and saves
+
+Use `EditorOptions.onChange` to receive each change with its saved DOCX bytes. Use `onDraft` when you need the operation immediately, for example to record its position before a later edit moves the selection. Its third argument is a promise for the DOCX at that edit. Write snapshots in change order and handle rejected writes. The [collaboration client](../packages/editor/src/collaboration.ts) manages this callback for shared sessions.
 
 ## Choose what to change
 

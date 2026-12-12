@@ -1,6 +1,6 @@
 import { createEditor, type EditorChange, type EditorMode, type EditorOptions, type EditorSynchronization, type WordEditor } from "./editor.js";
-import type { DocumentParagraph, DocumentQuery } from "@onodocs/sdk";
-import { CollaborationAccessError, decodeCollaborationBytes, encodeCollaborationBytes, type CollaborationMutation, type CollaborationOperation, type CollaborationRange, type CollaborationReply, type CollaborationRequest, type CollaborationSnapshot } from "@onodocs/sdk/collaboration";
+import { textBlockId, type DocumentParagraph, type DocumentQuery } from "@onodocs/sdk";
+import { replayCollaborationChanges, CollaborationAccessError, decodeCollaborationBytes, encodeCollaborationBytes, type CollaborationMutation, type CollaborationOperation, type CollaborationRange, type CollaborationReply, type CollaborationRequest, type CollaborationSnapshot } from "@onodocs/sdk/collaboration";
 
 export interface CollaborationDraft {
   readonly shared: CollaborationSnapshot & { readonly bytes: string };
@@ -9,6 +9,7 @@ export interface CollaborationDraft {
   readonly bytes: string;
   readonly attempted: boolean;
   readonly later: boolean;
+  readonly following?: readonly CollaborationOperation[];
 }
 export interface CollaborationRecovery {
   read(): Promise<CollaborationDraft | undefined>;
@@ -17,9 +18,10 @@ export interface CollaborationRecovery {
 }
 export interface CollaborativeEditorOptions {
   readonly container: HTMLElement;
-  readonly editor?: Omit<EditorOptions, "container" | "onChange" | "mode" | "allowedModes" | "readOnly" | "form" | "review">;
+  readonly editor?: Omit<EditorOptions, "container" | "onChange" | "onDraft" | "mode" | "allowedModes" | "readOnly" | "form" | "review">;
   readonly exchange: (request: CollaborationRequest, signal: AbortSignal) => Promise<CollaborationReply>;
   readonly recovery: CollaborationRecovery;
+  readonly onSync?: (room: CollaborativeEditor) => void;
   readonly onError?: (error: unknown) => void;
 }
 export interface CollaborativeEditor {
@@ -47,22 +49,35 @@ export async function openCollaborativeEditor(options: CollaborativeEditorOption
   host.className = "onodocs-collaboration"; status.setAttribute("role", "status"); members.setAttribute("aria-label", "People in this document");
   host.append(status, members, actions, editorHost); options.container.append(host);
   const modes = (): EditorMode[] => accessRevoked ? ["view"] : shared.identity.role === "edit" ? ["edit", "review", "view"] : shared.identity.role === "review" ? ["review", "view"] : ["view"];
+  function newDraft(bytes: string, operations?: readonly CollaborationOperation[]): CollaborationDraft {
+    return {
+      shared, bytes, user: shared.identity.id, attempted: false, later: false,
+      mutation: { user: shared.identity.id, id: crypto.randomUUID(), base: shared.token, checkpoint: shared.checkpoint, ...(operations ? { operations } : { snapshot: bytes }) },
+    };
+  }
+  function follow(previous: CollaborationDraft, bytes: string, operation?: CollaborationOperation): CollaborationDraft {
+    const { following, ...pending } = previous;
+    const tail = operation && (!previous.later || following) ? appendOperation(following ?? [], operation) : undefined;
+    return { ...pending, bytes, later: true, ...(tail && { following: tail }) };
+  }
   let changes = Promise.resolve();
   const undoDrafts: (CollaborationDraft | undefined)[] = [], redoDrafts: (CollaborationDraft | undefined)[] = [];
-  const editor = createEditor({ ...options.editor, container: editorHost, ...(options.onError ? { onError: options.onError } : {}), toolbar: options.editor?.toolbar ?? ["save", "pdf", "find", "mode", "bold", "italic", "underline", "font", "size", "alignment", "review"], mode: modes()[0]!, allowedModes: modes(), review: { identity: () => ({ author: shared.identity.name, date: new Date().toISOString() }) }, onChange(_current, change) {
+  const editor = createEditor({ ...options.editor, container: editorHost, ...(options.onError ? { onError: options.onError } : {}), toolbar: options.editor?.toolbar ?? ["save", "pdf", "find", "mode", "bold", "italic", "underline", "font", "size", "alignment", "review"], mode: modes()[0]!, allowedModes: modes(), review: { identity: () => ({ author: shared.identity.name, date: new Date().toISOString() }) }, onDraft(current, change, snapshot) {
+    const operation = toOperation(change, current);
     const next = changes.then(async () => {
-      const bytes = encodeCollaborationBytes(change.bytes!), operation = toOperation(change);
+      const bytes = encodeCollaborationBytes(await snapshot);
       const previous = draft;
       if (change.history) {
         const from = change.history === "undo" ? undoDrafts : redoDrafts, to = change.history === "undo" ? redoDrafts : undoDrafts;
-        const restored = from.pop(); to.push(previous);
-        draft = previous?.attempted ? { ...previous, bytes, later: true } : restored && { ...restored, bytes };
+        const known = from.length > 0, restored = from.pop(); to.push(previous);
+        draft = previous?.attempted ? follow(previous, bytes) : !known ? newDraft(bytes) : restored && { ...restored, bytes };
       } else {
         undoDrafts.push(previous); redoDrafts.length = 0;
-        if (draft?.attempted) draft = { ...draft, bytes, later: true };
+        if (draft?.attempted) draft = follow(draft, bytes, operation);
         else {
-          const operations = operation && !draft?.mutation.snapshot ? [...(draft?.mutation.operations ?? []), operation] : undefined;
-          draft = { shared, user: shared.identity.id, bytes, attempted: false, later: false, mutation: { user: shared.identity.id, id: crypto.randomUUID(), base: draft?.mutation.base ?? shared.token, checkpoint: draft?.mutation.checkpoint ?? shared.checkpoint, ...(operations ? { operations } : { snapshot: bytes }) } };
+          const operations = operation && !draft?.mutation.snapshot ? appendOperation(draft?.mutation.operations ?? [], operation) : undefined;
+          const next = newDraft(bytes, operations);
+          draft = draft ? { ...next, shared: draft.shared, mutation: { ...next.mutation, base: draft.mutation.base, checkpoint: draft.mutation.checkpoint } } : next;
         }
       }
       state = draft ? "pending" : "connected"; render();
@@ -74,16 +89,16 @@ export async function openCollaborativeEditor(options: CollaborativeEditorOption
   } });
   try { await editor.open(decodeCollaborationBytes(draft?.bytes ?? shared.bytes)); } catch (error) { editor.dispose(); host.remove(); throw error; }
   let displayedToken = shared.token;
-  const paragraphQueries = new WeakMap<DocumentQuery<"document">, { values: readonly DocumentParagraph[]; indices: ReadonlyMap<string, number> }>();
+  const paragraphQueries = new WeakMap<DocumentQuery<"document">, readonly DocumentParagraph[]>();
   function paragraphs() {
-    const query = editor.document!.content;
+    const query = editor.document!.snapshot();
     let result = paragraphQueries.get(query);
-    if (!result) { const values = query.paragraphs().all(); result = { values, indices: new Map(values.map((paragraph, index) => [paragraph.id, index])) }; paragraphQueries.set(query, result); }
+    if (!result) { result = query.paragraphs().all(); paragraphQueries.set(query, result); }
     return result;
   }
   function synchronization(bytes?: string): EditorSynchronization | undefined {
     const allowedModes = modes();
-    if (bytes || allowedModes.length !== editor.allowedModes.length || allowedModes.some((mode, index) => mode !== editor.allowedModes[index])) return { ...(bytes ? { bytes: decodeCollaborationBytes(bytes) } : {}), allowedModes };
+    if (bytes || allowedModes.length !== editor.allowedModes.length || allowedModes.some((mode, index) => mode !== editor.allowedModes[index])) return { ...(bytes ? { bytes: decodeCollaborationBytes(bytes), ...(shared.shifts ? { shifts: shared.shifts } : {}) } : {}), allowedModes };
     return undefined;
   }
   function render(): void {
@@ -94,7 +109,7 @@ export async function openCollaborativeEditor(options: CollaborativeEditorOption
     editorHost.inert = state === "conflict" || state === "forbidden";
     const overlays = state === "connected" && !draft && displayedToken === shared.token ? shared.presence.flatMap(member => {
       if (member.session === session && member.user === shared.identity.id || member.selection?.token !== displayedToken) return [];
-      const range = member.selection, values = paragraphs().values, start = values[range.start.paragraph], end = values[range.end.paragraph];
+      const range = member.selection, values = paragraphs(), start = values[range.start.paragraph], end = values[range.end.paragraph];
       if (!start || !end) return [];
       let hash = 0; for (const character of member.user) hash = (hash * 31 + character.charCodeAt(0)) | 0;
       return [{ selection: { start: { paragraphId: start.id, offset: range.start.offset }, end: { paragraphId: end.id, offset: range.end.offset } }, label: member.name, color: ["#8b3ab8", "#176d60", "#b34327", "#2556b8", "#a21b65", "#795514"][Math.abs(hash) % 6]! }];
@@ -112,38 +127,88 @@ export async function openCollaborativeEditor(options: CollaborativeEditorOption
   });
   button("Use shared copy and discard local draft", () => result.useShared());
   const publish = button("Publish local draft over shared copy", () => result.publishDraft());
+  let exchangeQueue = Promise.resolve();
+  function serialize(action: () => Promise<void>): Promise<void> {
+    const next = exchangeQueue.then(action);
+    exchangeQueue = next.catch(() => {});
+    return next;
+  }
+
+  async function synchronize(): Promise<void> {
+    if (disposed) return;
+    let request: CollaborationRequest | undefined;
+    let outgoing: CollaborationDraft | undefined;
+    try {
+      await editor.synchronize(async () => {
+        await changes;
+        const range = !draft && displayedToken === shared.token ? editor.selection : undefined;
+        const query = editor.document!.content;
+        const start = range && query.paragraphContext(range.start.paragraphId)?.ordinal;
+        const end = range && query.paragraphContext(range.end.paragraphId)?.ordinal;
+        const selection = range && start !== undefined && end !== undefined ? { token: displayedToken, start: { paragraph: start, offset: range.start.offset }, end: { paragraph: end, offset: range.end.offset } } : undefined;
+        if (draft && state !== "conflict" && state !== "forbidden") {
+          outgoing = draft = { ...draft, attempted: true };
+          await options.recovery.write(draft);
+        }
+        request = { session, token: outgoing?.mutation.base ?? shared.token, ...(selection ? { selection } : {}), ...(outgoing ? { mutation: outgoing.mutation } : {}) };
+        return undefined;
+      });
+      if (!request || disposed) return;
+      const reply = await options.exchange(request, AbortSignal.any([lifetime.signal, AbortSignal.timeout(15000)]));
+      if (disposed) return;
+      if (reply.document.identity.id !== shared.identity.id) throw new CollaborationAccessError();
+      const received = { ...reply.document, bytes: reply.document.bytes ?? shared.bytes };
+      const saved = reply.status === "saved" ? outgoing : undefined;
+      const incoming = saved ? saved.later || saved.bytes !== received.bytes : !draft && received.token !== displayedToken;
+      let displayToken: string | undefined;
+      await editor.synchronize(async prepared => {
+        await changes;
+        accessRevoked = false;
+        shared = received;
+        if (outgoing && !saved && (reply.status === "conflict" || reply.status === "forbidden")) state = reply.status;
+        if (shared.identity.role === "view" && draft) state = "forbidden";
+        if (!saved && draft) return synchronization();
+
+        let shifts = shared.shifts;
+        if (saved) {
+          let pending: CollaborationDraft | undefined;
+          if (draft?.later) {
+            if (!prepared) pending = newDraft(draft.bytes, draft.following);
+            else {
+              const replay = draft.following && await replayCollaborationChanges(prepared, shared.identity, draft.following, shifts ?? []);
+              if (!replay) { state = "conflict"; return synchronization(); }
+              shifts = replay.shifts;
+              pending = newDraft(encodeCollaborationBytes(await prepared.save({ fields: "preserve" })), replay.operations);
+            }
+          }
+          if (pending) await options.recovery.write(pending);
+          else await options.recovery.remove();
+          draft = pending;
+        }
+        state = draft ? "pending" : "connected";
+        if (prepared || saved) {
+          undoDrafts.length = redoDrafts.length = 0;
+          displayToken = shared.token;
+        }
+        return prepared ? { prepared, allowedModes: modes(), ...(shifts && { shifts }) } : synchronization();
+      }, incoming ? decodeCollaborationBytes(received.bytes) : undefined);
+      if (displayToken) displayedToken = displayToken;
+    } catch (error) {
+      if (disposed) return;
+      accessRevoked ||= error instanceof CollaborationAccessError;
+      state = accessRevoked ? "forbidden" : "offline";
+      if (accessRevoked) await editor.synchronize(async () => synchronization());
+      options.onError?.(error);
+    }
+    if (!disposed) { render(); options.onSync?.(result); }
+  }
+
   const result: CollaborativeEditor = {
     editor,
     get state() { return state; }, get shared() { return shared; },
-    async sync() {
-      if (disposed) return;
-      let displayToken: string | undefined;
-      await editor.synchronize(async () => {
-        await changes;
-        try {
-          const range = !draft && displayedToken === shared.token ? editor.selection : undefined, indices = range ? paragraphs().indices : undefined;
-          const start = range && indices!.get(range.start.paragraphId), end = range && indices!.get(range.end.paragraphId);
-          const selection = range && start !== undefined && end !== undefined ? { token: displayedToken, start: { paragraph: start, offset: range.start.offset }, end: { paragraph: end, offset: range.end.offset } } : undefined;
-          const sending = draft && !["conflict", "forbidden"].includes(state);
-          if (sending) { draft = { ...draft!, attempted: true }; await options.recovery.write(draft); }
-          const reply = await options.exchange({ session, token: shared.token, ...(selection ? { selection } : {}), ...(sending ? { mutation: draft!.mutation } : {}) }, AbortSignal.any([lifetime.signal, AbortSignal.timeout(5000)]));
-          accessRevoked = false;
-          const changed = reply.document.token !== displayedToken; shared = { ...reply.document, bytes: reply.document.bytes ?? shared.bytes };
-          if (sending && reply.status === "saved") {
-            if (draft!.later) { state = "conflict"; return synchronization(); }
-            await options.recovery.remove(); draft = undefined; state = "connected";
-            undoDrafts.length = redoDrafts.length = 0; displayToken = shared.token; return synchronization(shared.bytes);
-          }
-          if (sending && (reply.status === "conflict" || reply.status === "forbidden")) state = reply.status;
-          else if (!draft) state = "connected";
-          if (shared.identity.role === "view" && draft) state = "forbidden";
-          if (changed && !draft) { undoDrafts.length = redoDrafts.length = 0; displayToken = shared.token; }
-          return synchronization(changed && !draft ? shared.bytes : undefined);
-        } catch (error) { if (!disposed) { accessRevoked ||= error instanceof CollaborationAccessError; state = accessRevoked ? "forbidden" : "offline"; options.onError?.(error); } return accessRevoked ? synchronization() : undefined; }
-      }).then(() => { if (displayToken) displayedToken = displayToken; render(); }, error => { if (!disposed) { state = "offline"; render(); options.onError?.(error); } });
-    },
+    sync() { return serialize(synchronize); },
     exportDraft() { return draft ? decodeCollaborationBytes(draft.bytes) : undefined; },
-    async useShared() {
+    useShared() { return serialize(async () => {
       await editor.synchronize(async () => {
         await changes;
         const current = (await options.exchange({ session }, lifetime.signal)).document;
@@ -151,17 +216,17 @@ export async function openCollaborativeEditor(options: CollaborativeEditorOption
         shared = { ...current, bytes: current.bytes }; accessRevoked = false;
         await options.recovery.remove(); draft = undefined; undoDrafts.length = redoDrafts.length = 0; state = "connected"; render(); return synchronization(shared.bytes);
       });
-      displayedToken = shared.token; render();
-    },
-    async publishDraft() {
+      displayedToken = shared.token; render(); options.onSync?.(result);
+    }); },
+    publishDraft() { return serialize(async () => {
       await editor.synchronize(async () => {
         await changes;
         if (accessRevoked || !draft || shared.identity.role !== "edit") throw new Error("Publishing a replacement requires edit permission.");
         draft = { ...draft, attempted: false, later: false, mutation: { user: shared.identity.id, id: crypto.randomUUID(), base: shared.token, checkpoint: shared.checkpoint, snapshot: draft.bytes } };
         await options.recovery.write(draft); state = "pending"; render(); return undefined;
       });
-      await result.sync();
-    },
+      await synchronize();
+    }); },
     dispose() { if (disposed) return; disposed = true; clearTimeout(timer); lifetime.abort(); editor.dispose(); host.remove(); void options.exchange({ session, leave: true }, AbortSignal.timeout(2000)).catch(() => {}); },
   };
   let timer: ReturnType<typeof setTimeout>;
@@ -170,19 +235,33 @@ export async function openCollaborativeEditor(options: CollaborativeEditorOption
   return result;
 }
 
-function toOperation(change: EditorChange): CollaborationOperation | undefined {
+function appendOperation(operations: readonly CollaborationOperation[], next: CollaborationOperation): CollaborationOperation[] {
+  const last = operations.at(-1);
+  if (last?.kind === "replace" && next.kind === "replace" && last.paragraph === next.paragraph &&
+      last.start === last.end && next.start === next.end && next.start === last.start + last.text.length &&
+      next.before === last.before.slice(0, last.start) + last.text + last.before.slice(last.end)) {
+    return [...operations.slice(0, -1), { ...last, text: last.text + next.text }];
+  }
+  return [...operations, next];
+}
+
+function toOperation(change: EditorChange, editor: WordEditor): CollaborationOperation | undefined {
   const command = change.edit ?? change.review;
   if (!command) return;
   let range: CollaborationRange | undefined;
   if ("selection" in command && command.selection) {
     const selection = command.selection;
     if (selection.start.paragraphId !== selection.end.paragraphId) return;
-    const paragraph = change.paragraphs?.findIndex(value => value.id === selection.start.paragraphId) ?? -1;
+    const id = selection.start.paragraphId;
+    const paragraph = change.before?.paragraphContext(id)?.ordinal ?? change.paragraphs?.findIndex(value => value.id === id) ?? -1;
     if (paragraph < 0) return;
-    range = { paragraph, before: change.paragraphs![paragraph]!.text, start: selection.start.offset, end: selection.end.offset };
+    const original = change.before?.get(id) ?? change.paragraphs?.[paragraph];
+    if (original?.kind !== "paragraph") return;
+    const blockId = change.edit?.kind === "replace" && editor.document && textBlockId(editor.document, original);
+    range = { paragraph, ...(blockId && { blockId }), before: original.text, start: selection.start.offset, end: selection.end.offset };
   }
   if (change.edit?.kind === "replace" && range && !change.edit.formatting && !/[\r\n]/.test(change.edit.text)) return { kind: "replace", ...range, text: change.edit.text };
-  if (change.review && ["comment", "reply", "resolveCommentThread", "deleteCommentThread", "revision", "trackChanges"].includes(change.review.kind)) return { kind: "review", command: change.review, ...(range ? { range } : {}) };
+  if (change.review && ["trackedReplace", "comment", "reply", "resolveCommentThread", "deleteCommentThread", "revision", "trackChanges"].includes(change.review.kind)) return { kind: "review", command: change.review, ...(range ? { range } : {}) };
   return undefined;
 }
 

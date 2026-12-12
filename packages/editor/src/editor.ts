@@ -69,6 +69,7 @@ export interface EditorOptions {
   readonly onFormComplete?: (result: Readonly<{ bytes: Uint8Array<ArrayBuffer>; answers: FormAnswers }>) => void | Promise<void>;
   readonly review?: EditorReviewOptions;
   readonly onChange?: (editor: WordEditor, change: EditorChange) => void | Promise<void>;
+  readonly onDraft?: (editor: WordEditor, change: EditorChange, snapshot: Promise<Uint8Array<ArrayBuffer>>) => void | Promise<void>;
   readonly onError?: (error: unknown) => void;
   readonly commands?: readonly Readonly<{ id: string; label: string; modes?: readonly EditorMode[]; quickAccess?: boolean; icon?: string; ribbon?: Readonly<{ tab: string; group: string; icon?: string }>; execute: (editor: WordEditor) => void | Promise<void> }>[];
 }
@@ -78,7 +79,8 @@ export interface EditorChange {
   readonly replaceAll?: Readonly<{ text: string; replacement: string }>;
   readonly edit?: DocumentEdit;
   readonly review?: import("@onodocs/sdk").DocumentReviewCommand;
-  readonly paragraphs?: readonly Readonly<{ id: string; text: string }>[];
+  readonly paragraphs?: readonly DocumentParagraph[];
+  readonly before?: import("@onodocs/sdk").DocumentQuery<"document">;
 }
 export interface EditorOperationOptions {
   readonly signal?: AbortSignal;
@@ -88,6 +90,8 @@ export interface EditorOperationOptions {
   readonly scroll?: boolean;
 }
 export interface EditorSynchronization {
+  readonly prepared?: BrowserDocument;
+  readonly shifts?: readonly import("@onodocs/sdk/collaboration").CollaborationShift[];
   readonly bytes?: Uint8Array<ArrayBuffer>;
   readonly allowedModes?: readonly EditorMode[];
 }
@@ -101,7 +105,7 @@ export interface WordEditor {
   readonly cellSelection: EditorCellSelection | undefined;
   selectCells(selection: EditorCellSelection): void;
   readonly view: DocumentView | undefined;
-  synchronize(load: () => Promise<EditorSynchronization | undefined>): Promise<void>;
+  synchronize(load: (prepared?: BrowserDocument) => Promise<EditorSynchronization | undefined>, incoming?: Uint8Array<ArrayBuffer>): Promise<void>;
   readonly document: BrowserDocument | undefined;
   /** Current user selection or caret; read before editing because edits can move it. */
   readonly selection: DocumentSelection | undefined;
@@ -292,7 +296,8 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
   function activeView(): DocumentView | undefined { return secondaryActive && splitView ? splitView : canvas?.view; }
   function selectionChanged(next: DocumentSelection | undefined): void {
     if (pending && !navigating || composing) return;
-    if (JSON.stringify(next) !== JSON.stringify(selection)) { formatting = {}; selectedCells = undefined; selectedDrawing = undefined; selectedImage = undefined; }
+    if (JSON.stringify(next) === JSON.stringify(selection)) return;
+    formatting = {}; selectedCells = undefined; selectedDrawing = undefined; selectedImage = undefined;
     selection = next; syncInput(); outlineSelection(); updateToolbar();
   }
   function activatePane(secondary: boolean): void {
@@ -307,7 +312,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
   }
   function mountSplit(): void {
     splitPane.hidden = false; host.setAttribute("data-split", "");
-    splitView = canvas!.mount(splitPages, { zoom: zoom === "fit-page" ? "fit-width" : zoom, input, title: "Second document view", onSelectionChange: next => { if (secondaryActive) selectionChanged(next); } });
+    splitView = canvas!.mount(splitPages, { zoom: zoom === "fit-page" ? "fit-width" : zoom, input, title: "Second document view", onVisiblePagesChange: refreshTableHandles, onSelectionChange: next => { if (secondaryActive) selectionChanged(next); } });
   }
   function removeSplit(): void {
     if (!splitEnabled) return;
@@ -418,9 +423,17 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
   }
   async function changed(change: EditorChange): Promise<void> {
     readAloud?.close(); readAloud = undefined;
+    if (!options.onChange && !options.onDraft) return;
+    const snapshot = options.onDraft ? requireDocument().saveSnapshot() : requireDocument().save({ fields: "preserve" });
+    if (options.onDraft) {
+      void snapshot.catch(() => {});
+      const notification = Promise.resolve(options.onDraft(result, change, snapshot));
+      void notification.catch(() => {});
+      changeNotifications.push(notification);
+    }
     if (!options.onChange) return;
-    const bytes = await requireDocument().save({ fields: "preserve" });
-    const notification = Promise.resolve().then(() => options.onChange!(result, { ...change, bytes }));
+    const bytes = await snapshot;
+    const notification = Promise.resolve().then(() => options.onChange!(result, Object.assign(change, { bytes })));
     void notification.catch(() => {});
     changeNotifications.push(notification);
   }
@@ -604,23 +617,62 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     if (p) for (const run of doc!.content.within(p).runs()) { chosen = run.properties.effective; offset += run.text.length; if (offset > selection!.start.offset || collapsed(selection!) && offset === selection!.start.offset) break; }
     return { ...chosen, ...formatting };
   }
-  async function snapshot(): Promise<Snapshot> { const range = requireSelection(), all = paragraphs(), state = await requireDocument().captureState(); createdStates.push(state); const owner = requireDocument(); stateDocuments.set(state, owner); retainedDocuments.set(owner, (retainedDocuments.get(owner) ?? 0) + 1); return { document: owner, state, mode, ribbon: activeRibbon, ...(selectedDrawing ? { drawingIndex: requireDocument().content.descendants().all().filter(element => element.kind === "drawing").findIndex(element => element.id === selectedDrawing) } : {}), ...(selectedImage ? { imageIndex: requireDocument().content.images().all().findIndex(image => image.id === selectedImage) } : {}), cells: selectedCells, restoreState: options.captureHistory?.(), start: all.findIndex(p => p.id === range.start.paragraphId), end: all.findIndex(p => p.id === range.end.paragraphId), selection: range, formatting: { ...formatting } }; }
-  async function mount(bytes: ArrayBuffer | Uint8Array | Blob, signal = lifetime.signal): Promise<void> {
-    ++linkHoverSequence; preview.removeAttribute("title"); splitPages.removeAttribute("title");
-    painter = undefined; painterSample = undefined; paintingBorders = false;
-    const next = await openDocument(bytes, { ...options.document, layoutView: layoutPolicy(), commentDisplay: reviewComments ? "markers" : "hidden", reviewFilter, ...(explicitReviewDisplay ? { revisionView: reviewDisplay } : {}), signal: AbortSignal.any([lifetime.signal, signal, ...(options.document?.signal ? [options.document.signal] : [])]) });
+  async function snapshot(): Promise<Snapshot> {
+    const range = requireSelection(), owner = requireDocument(), content = owner.snapshot();
+    const state = await owner.captureState();
+    createdStates.push(state);
+    stateDocuments.set(state, owner);
+    retainedDocuments.set(owner, (retainedDocuments.get(owner) ?? 0) + 1);
+    const indexOf = (id: string) => content.paragraphContext(id)?.ordinal ?? -1;
+    return {
+      document: owner, state, mode, ribbon: activeRibbon,
+      ...(selectedDrawing ? { drawingIndex: content.descendants().all().filter(element => element.kind === "drawing").findIndex(element => element.id === selectedDrawing) } : {}),
+      ...(selectedImage ? { imageIndex: content.images().all().findIndex(image => image.id === selectedImage) } : {}),
+      cells: selectedCells, restoreState: options.captureHistory?.(),
+      get start() { return indexOf(range.start.paragraphId); },
+      get end() { return indexOf(range.end.paragraphId); },
+      selection: range, formatting: { ...formatting },
+    };
+  }
+  async function prepare(bytes: ArrayBuffer | Uint8Array | Blob, signal: AbortSignal, onProgress?: BrowserOptions["onProgress"]) {
+    const policy = reviewPolicy();
+    const next = await openDocument(bytes, { ...options.document, ...(onProgress && { onProgress }), layoutView: layoutPolicy(), commentDisplay: reviewComments ? "markers" : "hidden", reviewFilter, ...(explicitReviewDisplay ? { revisionView: reviewDisplay } : {}), signal: AbortSignal.any([lifetime.signal, signal, ...(options.document?.signal ? [options.document.signal] : [])]) });
     if (disposed) { next.dispose(); throw new Error("Editor is disposed."); }
     if (signal.aborted) { next.dispose(); signal.throwIfAborted(); }
-    documentPolicies.set(next, reviewPolicy());
-    await present(next);
+    documentPolicies.set(next, policy);
+    return next;
   }
-  async function present(next: BrowserDocument): Promise<void> {
+  function resetPointerTools() {
+    ++linkHoverSequence; preview.removeAttribute("title"); splitPages.removeAttribute("title");
+    painter = undefined; painterSample = undefined; paintingBorders = false;
+  }
+  async function mount(bytes: ArrayBuffer | Uint8Array | Blob, signal = lifetime.signal): Promise<void> {
+    resetPointerTools();
+    let loading: CanvasDocument | undefined;
+    const onProgress: BrowserOptions["onProgress"] = progress => {
+      options.document?.onProgress?.(progress);
+      if (!loading && !disposed && !signal.aborted && progress.stage === "layout" && progress.document.pages.length)
+        loading = mountCanvas(progress.document);
+    };
+    const next = await prepare(bytes, signal, doc ? undefined : onProgress);
+    await present(next, loading);
+  }
+  function mountCanvas(source: Parameters<typeof createDocument>[0]): CanvasDocument {
+    return createDocument(source, { container: preview, viewOptions: { pageMovement, zoom: zoom === "fit-page" ? "fit-width" : zoom, input, onVisiblePagesChange: refreshTableHandles, onSelectionChange: next => { if (!secondaryActive) selectionChanged(next); } } });
+  }
+  async function present(next: BrowserDocument, loading?: CanvasDocument): Promise<void> {
     for (const outline of objectOutlines.splice(0)) outline.dispose(); selectedDrawing = undefined; selectedImage = undefined; selectedCells = undefined;
     readAloud?.close(); readAloud = undefined;
-    const splitScroll = splitPages.scrollTop, primaryScroll = preview.scrollTop, wasSecondary = secondaryActive;
+    const splitScroll = splitPages.scrollTop, primaryScroll = preview.scrollTop, wasSecondary = secondaryActive, editing = root.activeElement === input;
     canvas?.dispose(); splitView = undefined; secondaryActive = false; const previous = doc; doc = next; if (previous && !retainedDocuments.has(previous)) previous.dispose();
-    canvas = createDocument(doc, { container: preview, viewOptions: { pageMovement, zoom: zoom === "fit-page" ? "fit-width" : zoom, input, onSelectionChange: next => { if (!secondaryActive) selectionChanged(next); } } });
+    canvas = loading ?? mountCanvas(doc);
     if (splitEnabled) { mountSplit(); secondaryActive = wasSecondary; requestAnimationFrame(() => { if (!disposed && splitEnabled) { splitPages.scrollTop = splitScroll; preview.scrollTop = primaryScroll; } }); }
+    if (editing && mode === "edit" && !root.activeElement && document.activeElement === document.body) {
+      const view = activeView();
+      if (view && input.parentElement !== view.element) view.element.append(input);
+      preview.scrollTop = primaryScroll;
+      input.focus({ preventScroll: true });
+    }
     formPanel?.element.remove(); formPanel = undefined;
     documentForm = formDefinition ? createForm(next, formDefinition) : undefined;
     if (documentForm) {
@@ -639,9 +691,14 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     if (tableStyles) { tableStyles.replaceChildren(new Option("No table style", "")); for (const style of doc.tableStyles()) tableStyles.add(new Option(style.name, style.id)); }
     await reviewPanel?.refresh();
   }
+  function needsReviewReplacement(command: Extract<EditorCommand, { kind: "replace" }>, review: import("@onodocs/sdk").DocumentReview): boolean {
+    const { start, end } = requireSelection();
+    if (start.paragraphId !== end.paragraphId || command.paragraphBreaks && command.text.includes("\n")) return true;
+    return review.revisions.some(revision => revision.selection?.start.paragraphId === start.paragraphId || revision.selection?.end.paragraphId === start.paragraphId);
+  }
   async function apply(command: EditorCommand | undefined, update?: () => void | Promise<void>, scroll = true): Promise<import("@onodocs/sdk").DocumentEditResult | import("@onodocs/sdk").DocumentReviewResult | undefined> {
     let change: import("@onodocs/sdk").DocumentEditResult | import("@onodocs/sdk").DocumentReviewResult | undefined;
-    editable(); const previous = await snapshot(), before = paragraphs(), beforeQuery = requireDocument().snapshot(), edit = command ? { ...command, selection: requireSelection() } as DocumentEdit : undefined;
+    editable(); const previous = await snapshot(), beforeQuery = requireDocument().snapshot(), edit = command ? { ...command, selection: requireSelection() } as DocumentEdit : undefined;
     if (command) {
       const drawingIndex = selectedDrawing ? requireDocument().content.descendants().all().filter(element => element.kind === "drawing").findIndex(element => element.id === selectedDrawing) : -1;
       const imageIndex = selectedImage ? requireDocument().content.images().all().findIndex(image => image.id === selectedImage) : -1;
@@ -651,7 +708,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
         const range = requireSelection(), all = paragraphs(), index = all.findIndex(p => p.id === range.start.paragraphId), endIndex = all.findIndex(p => p.id === range.end.paragraphId);
         change = await requireDocument().review({ kind: "trackedFormat", selection: range, formatting: command.formatting, identity: options.review!.identity() });
         selection = { start: { ...range.start, paragraphId: paragraphs()[index]!.id }, end: { ...range.end, paragraphId: paragraphs()[endIndex]!.id } };
-      } else if (review && command.kind === "replace" && (review.tracking || review.comments.length || review.revisions.length)) {
+      } else if (review && command.kind === "replace" && (review.tracking || review.comments.length || review.revisions.length && needsReviewReplacement(command, review))) {
         const range = requireSelection(), index = paragraphs().findIndex(p => p.id === range.start.paragraphId);
         change = await requireDocument().review(review.tracking ? { kind: "trackedReplace", selection: range, text: command.text, identity: options.review!.identity() } : { kind: "replaceText", selection: range, text: command.text, paragraphBreaks: command.paragraphBreaks === true });
         const lines = !review.tracking && command.paragraphBreaks === true ? command.text.split("\n") : [command.text], caret = { paragraphId: paragraphs()[index + lines.length - 1]!.id, offset: (lines.length === 1 ? range.start.offset : 0) + lines.at(-1)!.length }; selection = { start: caret, end: caret };
@@ -668,6 +725,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
         selectedCells = propertyOnly(command) ? previous.cells : undefined;
         if (propertyOnly(command) || command.kind === "list" || command.kind === "batch" && command.commands.every(edit => edit.kind === "properties" || edit.kind === "list")) {
           const all = paragraphs(), bibliographyEdit = (edit: EditorCommand): boolean => edit.kind === "bibliographySource" || edit.kind === "bibliographyStyle" || edit.kind === "batch" && edit.commands.some(bibliographyEdit);
+          const before = beforeQuery.paragraphs().all();
           const ordinaryBefore = before.filter(paragraph => !paragraph.bibliography), ordinaryAfter = all.filter(paragraph => !paragraph.bibliography);
           const bibliographyBefore = before.filter(paragraph => paragraph.bibliography?.selection.start.paragraphId === paragraph.id), bibliographyAfter = all.filter(paragraph => paragraph.bibliography?.selection.start.paragraphId === paragraph.id);
           const point = (value: DocumentSelection["start"], index: number) => {
@@ -692,8 +750,9 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       selectedImage = (command.kind === "imageProperties" && !command.remove || visualPropertiesOnly) ? requireDocument().content.images().at(imageIndex)?.id : undefined;
     }
     try { await update?.(); } catch (error) { await restoreSnapshot(previous, scroll); throw error; }
-    outlineSelection();
-    remember(undo, previous); clearHistory(redo); await activeView()?.whenRendered({ visibleOnly: true }); focus(scroll); updateToolbar(); report("Document changed."); await changed({ ...(edit ? { edit } : {}), paragraphs: before });
+    outlineSelection(command?.kind === "replace");
+    remember(undo, previous); clearHistory(redo); await activeView()?.whenRendered({ visibleOnly: true }); focus(scroll); updateToolbar(); report("Document changed.");
+    await changed({ ...(edit ? { edit } : {}), before: beforeQuery, get paragraphs() { return beforeQuery.paragraphs().all(); } });
     await reviewPanel?.refresh();
     return change;
   }
@@ -713,7 +772,21 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       gridlineOutlines.push(activeView()!.attach(outline, { anchor: fragment, interactive: false }));
     }
   }
-  function outlineSelection(): void {
+  let resizePages: string | undefined;
+  let resizeTimer: ReturnType<typeof setTimeout> | undefined;
+  function cancelResizeHandles() {
+    clearTimeout(resizeTimer);
+    resizeTimer = undefined;
+  }
+  lifetime.signal.addEventListener("abort", cancelResizeHandles);
+  host.addEventListener("pointermove", () => { if (resizeTimer !== undefined && !pending) outlineSelection(); }, { signal: lifetime.signal });
+  function refreshTableHandles(): void {
+    if (disposed || resizePages === undefined || resizePages === activeView()?.visiblePages.join(",") || root.querySelector(".table-resize-handle[data-dragging]")) return;
+    outlineSelection();
+  }
+  function outlineSelection(typingText = false): void {
+    cancelResizeHandles();
+    resizePages = undefined;
     for (const outline of objectOutlines.splice(0)) outline.dispose();
     const paragraph = doc?.content.get(selection?.start.paragraphId ?? "");
     const target = selectedImage || selectedDrawing ? doc?.content.get((selectedImage ?? selectedDrawing)!) : paragraph && doc!.content.within(paragraph).closest("table").first();
@@ -727,6 +800,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     if (mode === "edit" && target.kind === "table") {
       if (paintingBorders === "draw") objectOutlines.push(...tableDrawing(doc!, activeView()!, target, (command, label) => event(async () => { await result.execute(command); root.querySelector<HTMLButtonElement>(`.table-drawing-cell[aria-label="${CSS.escape(label)}"]`)?.focus({ preventScroll: true }); report("Divider drawn. Draw another divider, or press Escape to finish."); }), report));
       else if (paintingBorders) objectOutlines.push(...tableBorderPainter(doc!, activeView()!, target, () => ({ style: borderStyle, width: borderWidth, color: borderColor }), (command, label) => event(async () => { await result.execute(command); root.querySelector<HTMLButtonElement>(`.border-painter-edge[aria-label="${CSS.escape(label)}"]`)?.focus({ preventScroll: true }); report(paintingBorders === "erase" ? "Edge erased. Choose another edge, or press Escape to finish." : "Border painted. Choose another edge, or press Escape to finish."); }), paintingBorders));
+      else if (typingText) resizeTimer = setTimeout(() => outlineSelection(), 250);
       else tableResizeHandles(target);
     }
     if (mode === "edit" && (target.kind === "image" || target.kind === "drawing" && (target.chart || target.shape || target.group))) pictureResizeHandles();
@@ -787,6 +861,9 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
   }
   function tableResizeHandles(table: import("@onodocs/sdk").DocumentTable): void {
     const document = requireDocument(), view = activeView()!, widths = tableColumnWidths(table), total = widths.reduce((sum, width) => sum + width, 0), rtl = table.properties.authored.rightToLeft;
+    const visible = view.visiblePages;
+    resizePages = visible.join(",");
+    const pages = new Set(visible.flatMap(index => [index - 1, index, index + 1]));
     function handle(fragment: ReturnType<typeof document.geometry.fragments>[number], axis: "x" | "y", offset: number, label: string, value: number, maximum: number, direction: number, commit: (value: number) => Promise<unknown>): void {
       const node = globalThis.document.createElement("button"); node.type = "button"; node.className = "table-resize-handle"; node.dataset.axis = axis; node.setAttribute("role", "separator"); node.setAttribute("aria-label", label); node.title = `${label}. Drag or use arrow keys; Shift changes by 10 points.`;
       node.setAttribute("aria-orientation", axis === "x" ? "vertical" : "horizontal"); node.setAttribute("aria-valuemin", "0.05"); node.setAttribute("aria-valuenow", String(value));
@@ -822,6 +899,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       objectOutlines.push(view.attach(node, { anchor: fragment, offset: axis === "x" ? { x: offset - 45, y: 0 } : { x: 0, y: offset - 45 }, size: axis === "x" ? { width: 90, height: fragment.rectangle.height } : { width: fragment.rectangle.width, height: 90 }, interactive: true }));
     }
     for (const fragment of document.geometry.fragments(table)) {
+      if (!pages.has(fragment.pageIndex)) continue;
       let edge = 0;
       for (let column = 0; column < widths.length; column++) {
         edge += widths[column]!;
@@ -834,7 +912,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     }
     for (const [index, row] of table.rows.entries()) {
       const fragments = document.geometry.fragments(row), height = row.properties.authored.header ? Math.max(0, ...fragments.map(fragment => fragment.bounds.height / 20)) : fragments.reduce((sum, fragment) => sum + fragment.bounds.height / 20, 0);
-      for (const fragment of fragments) handle(fragment, "y", fragment.rectangle.height, `Resize row ${index + 1}`, height, Infinity, 1, points => result.execute({ kind: "properties", targetId: row.id, row: { height: { points, rule: "atLeast" } } }));
+      for (const fragment of fragments) if (pages.has(fragment.pageIndex)) handle(fragment, "y", fragment.rectangle.height, `Resize row ${index + 1}`, height, Infinity, 1, points => result.execute({ kind: "properties", targetId: row.id, row: { height: { points, rule: "atLeast" } } }));
     }
   }
   function selectObject(e: PointerEvent): void {
@@ -2980,6 +3058,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
   }
   function selectRibbon(name: string, focusTab = false): void {
     if (focusTab) ribbonChoice++;
+    const changed = activeRibbon !== name;
     activeRibbon = name;
     for (const [key, tab] of ribbonTabs) {
       const active = key === name && !tab.button.hidden;
@@ -2991,7 +3070,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     mobileCategory.value = name;
     mobileToolsToggle.hidden = !available.length;
     if (!available.length) setMobileTools(false);
-    updateScrollClearance();
+    if (changed) updateScrollClearance();
   }
   if (options.toolbar !== false) {
     const header = document.createElement("div"), quick = document.createElement("div"), tabs = document.createElement("div");
@@ -3103,33 +3182,62 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       selectedCells = { tableIndex: document.content.tables().all().indexOf(table), rowIndex, columnIndex, rowCount, columnCount }; outlineSelection(); updateToolbar(); report(`${rowCount} rows × ${columnCount} columns selected.`);
     },
     get view() { return activeView(); },
-    synchronize(load) { return enqueue(async () => {
-      if (composing) return;
-      const before = paragraphs(), range = selection;
-      const next = await load();
-      if (!next) return;
-      const previousMode = mode;
-      const editingText = root.activeElement === input;
-      if (next.allowedModes) {
-        const previous = [...allowedModes]; allowedModes.splice(0, allowedModes.length, ...next.allowedModes);
-        try { if (!allowedModes.length) throw new Error("At least one mode is required."); for (const value of allowedModes) validateMode(value); }
-        catch (error) { allowedModes.splice(0, allowedModes.length, ...previous); throw error; }
-        if (!allowedModes.includes(mode)) mode = allowedModes[0]!;
-        const control = controls.get("mode");
-        if (control instanceof HTMLSelectElement) control.replaceChildren(...allowedModes.map(value => new Option(modeLabels[value], value)));
-      }
-      if (next.bytes) {
-        const start = before.findIndex(p => p.id === range?.start.paragraphId), end = before.findIndex(p => p.id === range?.end.paragraphId);
-        await mount(next.bytes); clearHistory(undo); clearHistory(redo); formatting = {};
-        const all = paragraphs(), first = all[start], last = all[end];
-        if (range && first && last) selection = { start: { paragraphId: first.id, offset: Math.min(range.start.offset, first.text.length) }, end: { paragraphId: last.id, offset: Math.min(range.end.offset, last.text.length) } };
-      }
-      outlineSelection(); updateToolbar();
-      if (mode === previousMode) await reviewPanel?.refresh(); else await reviewPanel?.setMode();
-      if (selection) activeView()?.setSelection(selection);
-      syncInput();
-      if (editingText && mode === "edit" && !root.activeElement && document.activeElement === document.body) input.focus({ preventScroll: true });
-    }); },
+    async synchronize(load, incoming) {
+      let prepared = incoming && await prepare(incoming, lifetime.signal);
+      const commit = async () => {
+        if (composing) return;
+        if (prepared && incoming) {
+          if (documentPolicies.get(prepared) !== reviewPolicy()) {
+            prepared.dispose();
+            prepared = await prepare(incoming, lifetime.signal);
+          } else await prepared.setLayoutView(layoutPolicy());
+        }
+        const next = await load(prepared);
+        if (!next) return;
+        if (next.prepared && (next.prepared !== prepared || next.bytes)) throw new Error("Use the document prepared for this synchronization.");
+        const previousMode = mode;
+        const editingText = root.activeElement === input;
+        if (next.allowedModes) {
+          const previous = [...allowedModes]; allowedModes.splice(0, allowedModes.length, ...next.allowedModes);
+          try { if (!allowedModes.length) throw new Error("At least one mode is required."); for (const value of allowedModes) validateMode(value); }
+          catch (error) { allowedModes.splice(0, allowedModes.length, ...previous); throw error; }
+          if (!allowedModes.includes(mode)) mode = allowedModes[0]!;
+          const control = controls.get("mode");
+          if (control instanceof HTMLSelectElement) control.replaceChildren(...allowedModes.map(value => new Option(modeLabels[value], value)));
+        }
+        if (next.bytes || next.prepared) {
+          const range = selection, content = requireDocument().content;
+          const start = range ? content.paragraphContext(range.start.paragraphId)?.ordinal ?? -1 : -1;
+          const end = range ? content.paragraphContext(range.end.paragraphId)?.ordinal ?? -1 : -1;
+          if (next.prepared) {
+            resetPointerTools();
+            await present(next.prepared);
+          } else await mount(next.bytes!);
+          clearHistory(undo); clearHistory(redo); formatting = {};
+          const all = paragraphs();
+          const shifted = (index: number, offset: number) => {
+            for (const shift of next.shifts ?? []) {
+              if (shift.kind === "insertParagraph") {
+                if (index > shift.after) index++;
+              } else if (index === shift.paragraph && offset >= shift.start) {
+                offset = shift.start + shift.length + Math.max(0, offset - shift.end);
+              }
+            }
+            const paragraph = all[index];
+            return paragraph && { paragraphId: paragraph.id, offset: Math.min(offset, paragraph.text.length) };
+          };
+          const first = range && shifted(start, range.start.offset), last = range && shifted(end, range.end.offset);
+          if (first && last) selection = { start: first, end: last };
+        }
+        outlineSelection(); updateToolbar();
+        if (mode === previousMode) await reviewPanel?.refresh(); else await reviewPanel?.setMode();
+        if (selection) activeView()?.setSelection(selection);
+        syncInput();
+        if (editingText && mode === "edit" && !root.activeElement && document.activeElement === document.body) input.focus({ preventScroll: true });
+      };
+      try { await enqueue(commit); }
+      finally { if (prepared && prepared !== doc) prepared.dispose(); }
+    },
     get mode() { return mode; }, get allowedModes() { return allowedModes; },
     async setMode(next, operation) {
       validateMode(next);

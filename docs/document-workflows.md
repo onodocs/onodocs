@@ -50,6 +50,10 @@ Open the printed address with `?user=alex` and `?user=sam` in separate browser p
 
 For licensed shared sessions, pass `licenseKey` to `createCollaborationService` from `@onodocs/sdk/collaboration` on the server and through the editor's document options in the browser. The public repository contains the complete collaboration example. The application supplies authentication, roles, transport and atomic storage.
 
+While a save is in flight, you can continue typing. The [collaboration client](../packages/editor/src/collaboration.ts) records those later edits with the outstanding request in the recovery store. Give each user and document a separate store. Save the complete draft, including the mutation ID and any following operations. Retry an unconfirmed save with the same ID so it takes effect only once. Use `onSync` to read the current session state after an exchange.
+
+The service orders writes by revision. A store can provide recent changes to rebase compatible text operations. If the editor cannot safely replay an edit, it keeps the local draft and pauses editing. Download it before choosing the shared copy. Editors can also explicitly replace the shared copy with their local draft.
+
 
 ## React application editor
 
