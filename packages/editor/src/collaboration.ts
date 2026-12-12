@@ -61,10 +61,15 @@ export async function openCollaborativeEditor(options: CollaborativeEditorOption
     return { ...pending, bytes, later: true, ...(tail && { following: tail }) };
   }
   let changes = Promise.resolve();
+  function updateDraft(action: () => Promise<void>): Promise<void> {
+    const next = changes.then(action);
+    changes = next.catch(() => {});
+    return next;
+  }
   const undoDrafts: (CollaborationDraft | undefined)[] = [], redoDrafts: (CollaborationDraft | undefined)[] = [];
   const editor = createEditor({ ...options.editor, container: editorHost, ...(options.onError ? { onError: options.onError } : {}), toolbar: options.editor?.toolbar ?? ["save", "pdf", "find", "mode", "bold", "italic", "underline", "font", "size", "alignment", "review"], mode: modes()[0]!, allowedModes: modes(), review: { identity: () => ({ author: shared.identity.name, date: new Date().toISOString() }) }, onDraft(current, change, snapshot) {
     const operation = toOperation(change, current);
-    const next = changes.then(async () => {
+    return updateDraft(async () => {
       const bytes = encodeCollaborationBytes(await snapshot);
       const previous = draft;
       if (change.history) {
@@ -84,8 +89,6 @@ export async function openCollaborativeEditor(options: CollaborativeEditorOption
       try { if (draft) await options.recovery.write(draft); else await options.recovery.remove(); }
       catch (error) { state = "offline"; render(); throw error; }
     });
-    changes = next.catch(() => {});
-    return next;
   } });
   try { await editor.open(decodeCollaborationBytes(draft?.bytes ?? shared.bytes)); } catch (error) { editor.dispose(); host.remove(); throw error; }
   let displayedToken = shared.token;
@@ -139,20 +142,23 @@ export async function openCollaborativeEditor(options: CollaborativeEditorOption
     let request: CollaborationRequest | undefined;
     let outgoing: CollaborationDraft | undefined;
     try {
+      let prepare: Promise<void> | undefined;
       await editor.synchronize(async () => {
-        await changes;
-        const range = !draft && displayedToken === shared.token ? editor.selection : undefined;
-        const query = editor.document!.content;
-        const start = range && query.paragraphContext(range.start.paragraphId)?.ordinal;
-        const end = range && query.paragraphContext(range.end.paragraphId)?.ordinal;
-        const selection = range && start !== undefined && end !== undefined ? { token: displayedToken, start: { paragraph: start, offset: range.start.offset }, end: { paragraph: end, offset: range.end.offset } } : undefined;
-        if (draft && state !== "conflict" && state !== "forbidden") {
-          outgoing = draft = { ...draft, attempted: true };
-          await options.recovery.write(draft);
-        }
-        request = { session, token: outgoing?.mutation.base ?? shared.token, ...(selection ? { selection } : {}), ...(outgoing ? { mutation: outgoing.mutation } : {}) };
+        const caret = editor.selection, query = editor.document!.snapshot();
+        prepare = updateDraft(async () => {
+          const range = !draft && displayedToken === shared.token ? caret : undefined;
+          const start = range && query.paragraphContext(range.start.paragraphId)?.ordinal;
+          const end = range && query.paragraphContext(range.end.paragraphId)?.ordinal;
+          const selection = range && start !== undefined && end !== undefined ? { token: displayedToken, start: { paragraph: start, offset: range.start.offset }, end: { paragraph: end, offset: range.end.offset } } : undefined;
+          if (draft && state !== "conflict" && state !== "forbidden") {
+            outgoing = draft = { ...draft, attempted: true };
+            await options.recovery.write(draft);
+          }
+          request = { session, token: outgoing?.mutation.base ?? shared.token, ...(selection ? { selection } : {}), ...(outgoing ? { mutation: outgoing.mutation } : {}) };
+        });
         return undefined;
       });
+      await prepare;
       if (!request || disposed) return;
       const reply = await options.exchange(request, AbortSignal.any([lifetime.signal, AbortSignal.timeout(15000)]));
       if (disposed) return;
