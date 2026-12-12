@@ -139,10 +139,13 @@ interface Snapshot {
   readonly cells: StoredCellSelection | undefined;
   readonly restoreState: (() => void) | undefined;
   readonly mode: EditorMode;
-  readonly start: number;
-  readonly end: number;
+  readonly content: ReturnType<BrowserDocument["snapshot"]>;
   readonly selection: DocumentSelection;
   readonly formatting: TextFormatting;
+}
+
+function selectionIndex(entry: Snapshot, side: "start" | "end"): number {
+  return entry.content.paragraphContext(entry.selection[side].paragraphId)?.ordinal ?? -1;
 }
 
 export function createEditor(options: EditorOptions): WordEditor {
@@ -623,14 +626,12 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     createdStates.push(state);
     stateDocuments.set(state, owner);
     retainedDocuments.set(owner, (retainedDocuments.get(owner) ?? 0) + 1);
-    const indexOf = (id: string) => content.paragraphContext(id)?.ordinal ?? -1;
     return {
       document: owner, state, mode, ribbon: activeRibbon,
       ...(selectedDrawing ? { drawingIndex: content.descendants().all().filter(element => element.kind === "drawing").findIndex(element => element.id === selectedDrawing) } : {}),
       ...(selectedImage ? { imageIndex: content.images().all().findIndex(image => image.id === selectedImage) } : {}),
       cells: selectedCells, restoreState: options.captureHistory?.(),
-      get start() { return indexOf(range.start.paragraphId); },
-      get end() { return indexOf(range.end.paragraphId); },
+      content,
       selection: range, formatting: { ...formatting },
     };
   }
@@ -740,7 +741,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
             }
             return { paragraphId: target.id, offset: Math.min(offset, target.text.length) };
           };
-          selection = { start: point(previous.selection.start, previous.start), end: point(previous.selection.end, previous.end) };
+          selection = { start: point(previous.selection.start, selectionIndex(previous, "start")), end: point(previous.selection.end, selectionIndex(previous, "end")) };
         }
       }
       if (command.kind === "replace" || command.kind === "paste" || command.kind === "pasteTable") formatting = {};
@@ -993,7 +994,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     if (documentPolicies.get(entry.document) !== reviewPolicy()) await mount(await entry.document.save({ fields: "preserve" }));
     else if (doc !== entry.document) { await entry.document.setLayoutView(layoutPolicy()); await present(entry.document); }
     else { formPanel?.refresh(); await reviewPanel?.refresh(); }
-    const all = paragraphs(), start = all[Math.min(entry.start, all.length - 1)]!, end = all[Math.min(entry.end, all.length - 1)]!;
+    const all = paragraphs(), start = all[Math.min(selectionIndex(entry, "start"), all.length - 1)]!, end = all[Math.min(selectionIndex(entry, "end"), all.length - 1)]!;
     selection = { start: { paragraphId: start.id, offset: Math.min(entry.selection.start.offset, start.text.length) }, end: { paragraphId: end.id, offset: Math.min(entry.selection.end.offset, end.text.length) } };
     formatting = entry.formatting; entry.restoreState?.(); focus(scroll); selectedCells = entry.cells; selectedDrawing = entry.drawingIndex === undefined ? undefined : requireDocument().content.descendants().all().filter(element => element.kind === "drawing")[entry.drawingIndex]?.id; selectedImage = entry.imageIndex === undefined ? undefined : requireDocument().content.images().at(entry.imageIndex)?.id; outlineSelection();
   }
@@ -3284,7 +3285,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       const previous = await snapshot(), before = paragraphs();
       const change = await requireDocument().review(command);
       if (operation?.signal?.aborted) { await restoreSnapshot(previous, operation?.scroll); operation.signal.throwIfAborted(); }
-      const all = paragraphs(), paragraph = all[Math.min(previous.start, all.length - 1)];
+      const all = paragraphs(), paragraph = all[Math.min(selectionIndex(previous, "start"), all.length - 1)];
       if (paragraph) { const caret = { paragraphId: paragraph.id, offset: Math.min(previous.selection.start.offset, paragraph.text.length) }; selection = { start: caret, end: caret }; }
       remember(undo, previous); clearHistory(redo); focus(operation?.scroll); updateToolbar(); await changed({ review: command, paragraphs: before }); await reviewPanel?.refresh();
       return change;
