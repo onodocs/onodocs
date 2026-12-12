@@ -622,7 +622,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
   }
   async function snapshot(): Promise<Snapshot> {
     const range = requireSelection(), owner = requireDocument(), content = owner.snapshot();
-    const state = await owner.captureState();
+    const state = await owner.captureState({ retainLayout: false });
     createdStates.push(state);
     stateDocuments.set(state, owner);
     retainedDocuments.set(owner, (retainedDocuments.get(owner) ?? 0) + 1);
@@ -989,8 +989,11 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     if (documentPolicies.get(entry.document) !== reviewPolicy()) await mount(await entry.document.save({ fields: "preserve" }));
     else if (doc !== entry.document) { await entry.document.setLayoutView(layoutPolicy()); await present(entry.document); }
     else { formPanel?.refresh(); await reviewPanel?.refresh(); }
-    const all = paragraphs(), start = all[Math.min(selectionIndex(entry, "start"), all.length - 1)]!, end = all[Math.min(selectionIndex(entry, "end"), all.length - 1)]!;
-    selection = { start: { paragraphId: start.id, offset: Math.min(entry.selection.start.offset, start.text.length) }, end: { paragraphId: end.id, offset: Math.min(entry.selection.end.offset, end.text.length) } };
+    if (doc === entry.document) selection = entry.selection;
+    else {
+      const all = paragraphs(), start = all[Math.min(selectionIndex(entry, "start"), all.length - 1)]!, end = all[Math.min(selectionIndex(entry, "end"), all.length - 1)]!;
+      selection = { start: { paragraphId: start.id, offset: Math.min(entry.selection.start.offset, start.text.length) }, end: { paragraphId: end.id, offset: Math.min(entry.selection.end.offset, end.text.length) } };
+    }
     formatting = entry.formatting; entry.restoreState?.(); focus(scroll); selectedCells = entry.cells; selectedDrawing = entry.drawingIndex === undefined ? undefined : requireDocument().content.descendants().all().filter(element => element.kind === "drawing")[entry.drawingIndex]?.id; selectedImage = entry.imageIndex === undefined ? undefined : requireDocument().content.images().at(entry.imageIndex)?.id; outlineSelection();
   }
   async function history(direction: "undo" | "redo", signal?: AbortSignal, scroll = true): Promise<void> {
