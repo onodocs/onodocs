@@ -7,6 +7,7 @@ export interface CollaborationDraft {
   readonly user: string;
   readonly mutation: CollaborationMutation;
   readonly bytes: string;
+  readonly submitted?: string;
   readonly attempted: boolean;
   readonly later: boolean;
   readonly following?: readonly CollaborationOperation[];
@@ -19,7 +20,9 @@ export interface CollaborationRecovery {
 export interface CollaborativeEditorOptions {
   readonly container: HTMLElement;
   readonly editor?: Omit<EditorOptions, "container" | "onChange" | "onDraft" | "mode" | "allowedModes" | "readOnly" | "form" | "review">;
-  readonly exchange: (request: CollaborationRequest, signal: AbortSignal) => Promise<CollaborationReply>;
+  readonly exchange: (request: CollaborationRequest, signal: AbortSignal, local?: Readonly<{ base: string; submitted?: string }>) => Promise<CollaborationReply>;
+  readonly subscribe?: (changed: () => void, signal: AbortSignal) => void;
+  readonly equivalentSnapshots?: import("@onodocs/sdk/collaboration").CompareSnapshots;
   readonly recovery: CollaborationRecovery;
   readonly onSync?: (room: CollaborativeEditor) => void;
   readonly onError?: (error: unknown) => void;
@@ -58,7 +61,7 @@ export async function openCollaborativeEditor(options: CollaborativeEditorOption
   function follow(previous: CollaborationDraft, bytes: string, operation?: CollaborationOperation): CollaborationDraft {
     const { following, ...pending } = previous;
     const tail = operation && (!previous.later || following) ? appendOperation(following ?? [], operation) : undefined;
-    return { ...pending, bytes, later: true, ...(tail && { following: tail }) };
+    return { ...pending, submitted: previous.submitted ?? previous.bytes, bytes, later: true, ...(tail && { following: tail }) };
   }
   let changes = Promise.resolve();
   function updateDraft(action: () => Promise<void>): Promise<void> {
@@ -67,8 +70,18 @@ export async function openCollaborativeEditor(options: CollaborativeEditorOption
     return next;
   }
   const undoDrafts: (CollaborationDraft | undefined)[] = [], redoDrafts: (CollaborationDraft | undefined)[] = [];
+  let timer: ReturnType<typeof setTimeout> | undefined, due = Infinity, syncing = false;
+  function schedule(delay: number): void {
+    const deadline = performance.now() + delay;
+    if (disposed || due <= deadline) return;
+    due = deadline;
+    if (syncing) return;
+    clearTimeout(timer);
+    timer = setTimeout(() => { void runSync(); }, delay);
+  }
   const editor = createEditor({ ...options.editor, container: editorHost, ...(options.onError ? { onError: options.onError } : {}), toolbar: options.editor?.toolbar ?? ["save", "pdf", "find", "mode", "bold", "italic", "underline", "font", "size", "alignment", "review"], mode: modes()[0]!, allowedModes: modes(), review: { identity: () => ({ author: shared.identity.name, date: new Date().toISOString() }) }, onDraft(current, change, snapshot) {
     const operation = toOperation(change, current);
+    if (options.subscribe) schedule(400);
     return updateDraft(async () => {
       const bytes = encodeCollaborationBytes(await snapshot);
       const previous = draft;
@@ -105,7 +118,7 @@ export async function openCollaborativeEditor(options: CollaborativeEditorOption
     return undefined;
   }
   function render(): void {
-    status.textContent = ({ connected: "All changes saved", pending: "Saving changes", offline: draft ? "Offline. Your draft is retained; reconnect to retry." : "Offline. Reconnect to refresh shared presence.", conflict: "Changes conflict with the shared document. Your draft is retained. Download it before using the shared copy, or explicitly publish it over the current shared copy.", forbidden: draft ? "Permission changed. Your draft is retained for download." : "Access to this shared document is unavailable." })[state];
+    status.textContent = ({ connected: "All changes saved", pending: "Saving changes", offline: draft ? "Offline. Your draft is retained; reconnect to retry." : "Offline. Reconnect to refresh shared presence.", conflict: "Some edits overlap with another change. Your draft is available to download.", forbidden: draft ? "Permission changed. Your draft is retained for download." : "Access to this shared document is unavailable." })[state];
     members.textContent = accessRevoked ? "" : shared.presence.map(member => `${member.name} (${member.role}${member.selection === undefined ? "" : `, paragraph ${member.selection.start.paragraph + 1}`})`).join(" · ");
     actions.hidden = !draft;
     publish.disabled = accessRevoked || !draft || shared.identity.role !== "edit" || !["conflict", "forbidden"].includes(state);
@@ -160,18 +173,20 @@ export async function openCollaborativeEditor(options: CollaborativeEditorOption
       });
       await prepare;
       if (!request || disposed) return;
-      const reply = await options.exchange(request, AbortSignal.any([lifetime.signal, AbortSignal.timeout(15000)]));
+      const reply = await options.exchange(request, AbortSignal.any([lifetime.signal, AbortSignal.timeout(15000)]), {
+        base: (outgoing?.shared ?? shared).bytes,
+        ...(outgoing && { submitted: outgoing.submitted ?? outgoing.bytes }),
+      });
       if (disposed) return;
       if (reply.document.identity.id !== shared.identity.id) throw new CollaborationAccessError();
       const received = { ...reply.document, bytes: reply.document.bytes ?? shared.bytes };
       const saved = reply.status === "saved" ? outgoing : undefined;
-      const incoming = saved ? saved.later || saved.bytes !== received.bytes : !draft && received.token !== displayedToken;
+      const incoming = saved ? (saved.submitted ?? saved.bytes) !== received.bytes : !draft && received.token !== displayedToken;
       let displayToken: string | undefined;
       let replacementText = incoming && !saved?.later && displayedToken === request.token ? received.replacementText : undefined;
       const accept: Parameters<WordEditor["synchronize"]>[0] = async prepared => {
-        await changes;
         const preview = replacementText !== undefined && saved && draft?.later && draft.following
-          ? await previewCollaborationReplay(editor.document!, received, draft.following, lifetime.signal) : undefined;
+          ? await previewCollaborationReplay(editor.document!, received, draft.following, lifetime.signal, options.equivalentSnapshots) : undefined;
         if (replacementText !== undefined && saved && draft?.later && !preview) {
           replacementText = undefined;
           return;
@@ -191,7 +206,7 @@ export async function openCollaborativeEditor(options: CollaborativeEditorOption
               pending = newDraft(preview.bytes, preview.operations);
             } else if (!prepared) pending = newDraft(draft.bytes, draft.following);
             else {
-              const replay = draft.following && await replayCollaborationChanges(prepared, shared.identity, draft.following, shifts ?? []);
+              const replay = !shared.unreplayable && draft.following && await replayCollaborationChanges(prepared, shared.identity, draft.following, shifts ?? []);
               if (!replay) { state = "conflict"; return synchronization(); }
               shifts = replay.shifts;
               pending = newDraft(encodeCollaborationBytes(await prepared.save({ fields: "preserve" })), replay.operations);
@@ -206,11 +221,16 @@ export async function openCollaborativeEditor(options: CollaborativeEditorOption
           undoDrafts.length = redoDrafts.length = 0;
           displayToken = shared.token;
         }
-        if (replacementText !== undefined) return { ...synchronization(preview?.bytes ?? shared.bytes), ...(shifts && { shifts }), replacementText };
+        if (replacementText !== undefined) return { ...synchronization(preview?.bytes ?? shared.bytes), ...(shifts && { shifts }), replacementText, ...(options.equivalentSnapshots && { equivalentSnapshots: options.equivalentSnapshots }) };
         return prepared ? { prepared, allowedModes: modes(), ...(shifts && { shifts }) } : synchronization();
       };
-      if (replacementText !== undefined) await editor.synchronize(accept);
-      if (replacementText === undefined) await editor.synchronize(accept, incoming ? decodeCollaborationBytes(received.bytes) : undefined);
+      if (!incoming && (saved || received.token === shared.token) && !accessRevoked && received.identity.role === shared.identity.role) {
+        await updateDraft(async () => { await accept(); });
+      } else {
+        const apply: typeof accept = async prepared => { await changes; return accept(prepared); };
+        if (replacementText !== undefined) await editor.synchronize(apply);
+        if (replacementText === undefined) await editor.synchronize(apply, incoming ? decodeCollaborationBytes(received.bytes) : undefined);
+      }
       if (displayToken) displayedToken = displayToken;
     } catch (error) {
       if (disposed) return;
@@ -241,16 +261,32 @@ export async function openCollaborativeEditor(options: CollaborativeEditorOption
       await editor.synchronize(async () => {
         await changes;
         if (accessRevoked || !draft || shared.identity.role !== "edit") throw new Error("Publishing a replacement requires edit permission.");
-        draft = { ...draft, attempted: false, later: false, mutation: { user: shared.identity.id, id: crypto.randomUUID(), base: shared.token, checkpoint: shared.checkpoint, snapshot: draft.bytes } };
+        draft = newDraft(draft.bytes);
         await options.recovery.write(draft); state = "pending"; render(); return undefined;
       });
       await synchronize();
     }); },
     dispose() { if (disposed) return; disposed = true; clearTimeout(timer); lifetime.abort(); editor.dispose(); host.remove(); void options.exchange({ session, leave: true }, AbortSignal.timeout(2000)).catch(() => {}); },
   };
-  let timer: ReturnType<typeof setTimeout>;
-  async function poll(): Promise<void> { try { await result.sync(); } catch (error) { if (!disposed) options.onError?.(error); } if (!disposed) timer = setTimeout(() => { void poll(); }, 750); }
-  render(); timer = setTimeout(() => { void poll(); }, 0);
+  async function runSync(): Promise<void> {
+    if (disposed) return;
+    syncing = true;
+    due = Infinity;
+    try { await result.sync(); } catch (error) { if (!disposed) options.onError?.(error); }
+    syncing = false;
+    const interval = !options.subscribe || state === "offline" ? 750 : state === "pending" ? 400 : 5000;
+    const delay = Math.min(interval, Math.max(0, due - performance.now()));
+    due = Infinity;
+    schedule(delay);
+  }
+  if (options.subscribe) {
+    options.subscribe(() => schedule(0), lifetime.signal);
+    editorHost.addEventListener("pointerup", () => schedule(300), { signal: lifetime.signal });
+    editorHost.addEventListener("keyup", event => {
+      if (event.key.startsWith("Arrow") || ["Home", "End", "PageUp", "PageDown"].includes(event.key)) schedule(300);
+    }, { signal: lifetime.signal });
+  }
+  render(); schedule(0);
   return result;
 }
 
@@ -297,7 +333,41 @@ export function createCollaborationRecovery(key: string): CollaborationRecovery 
       transaction.oncomplete = () => resolve(request.result); transaction.onerror = () => reject(transaction.error); transaction.onabort = () => reject(transaction.error);
     });
   }
-  return { async read() { return await access(false, store => store.get(key)) as CollaborationDraft | undefined; }, async write(draft) { await access(true, store => store.put(draft, key)); }, async remove() { await access(true, store => store.delete(key)); } };
+  let files: { bytes: string; blob: Blob }[] = [];
+  function pack({ bytes, shared, submitted, mutation: { snapshot, ...mutation }, ...draft }: CollaborationDraft) {
+    const active: typeof files = [];
+    function binary(value: string) {
+      if (value.length < 1024 * 1024) return value;
+      const file = files.find(item => item.bytes === value) ?? active.find(item => item.bytes === value)
+        ?? { bytes: value, blob: new Blob([decodeCollaborationBytes(value)]) };
+      active.push(file);
+      return file.blob;
+    }
+    const stored = {
+      ...draft, bytes: binary(bytes), shared: { ...shared, bytes: binary(shared.bytes) },
+      ...(submitted && { submitted: binary(submitted) }),
+      mutation: { ...mutation, ...(snapshot && { snapshot: binary(snapshot) }) },
+    };
+    files = active;
+    return stored;
+  }
+  async function unpack(value: string | Blob) {
+    return typeof value === "string" ? value : encodeCollaborationBytes(new Uint8Array(await value.arrayBuffer()));
+  }
+  return {
+    async read() {
+      const stored = await access(false, store => store.get(key)) as ReturnType<typeof pack> | undefined;
+      if (!stored) return;
+      const { bytes, shared, submitted, mutation: { snapshot, ...mutation }, ...draft } = stored;
+      return {
+        ...draft, bytes: await unpack(bytes), shared: { ...shared, bytes: await unpack(shared.bytes) },
+        ...(submitted && { submitted: await unpack(submitted) }),
+        mutation: { ...mutation, ...(snapshot && { snapshot: await unpack(snapshot) }) },
+      };
+    },
+    async write(draft) { await access(true, store => store.put(pack(draft), key)); },
+    async remove() { files = []; await access(true, store => store.delete(key)); },
+  };
 }
 
 export function createCollaborationTransport(url: string, fetcher: typeof fetch = fetch): CollaborativeEditorOptions["exchange"] {

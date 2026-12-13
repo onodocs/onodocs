@@ -94,6 +94,7 @@ export interface EditorSynchronization {
   readonly prepared?: BrowserDocument;
   readonly shifts?: readonly import("@onodocs/sdk/collaboration").CollaborationShift[];
   readonly replacementText?: string;
+  readonly equivalentSnapshots?: import("@onodocs/sdk/collaboration").CompareSnapshots;
   readonly bytes?: Uint8Array<ArrayBuffer>;
   readonly allowedModes?: readonly EditorMode[];
 }
@@ -427,10 +428,16 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     await documentForm!.fill(answers, { signal: lifetime.signal });
     remember(undo, previous); clearHistory(redo); formPanel?.refresh(); await changed({});
   }
+  function afterPaint(): Promise<void> {
+    return new Promise(resolve => {
+      const frame = requestAnimationFrame(() => { clearTimeout(fallback); setTimeout(resolve, 0); });
+      const fallback = setTimeout(() => { cancelAnimationFrame(frame); resolve(); }, 32);
+    });
+  }
   async function changed(change: EditorChange): Promise<void> {
     readAloud?.close(); readAloud = undefined;
     if (!options.onChange && !options.onDraft) return;
-    const snapshot = options.onDraft ? requireDocument().saveSnapshot() : requireDocument().save({ fields: "preserve" });
+    const snapshot = options.onDraft ? requireDocument().saveSnapshot(change.edit?.kind === "replace" && !document.hidden ? { deferUntil: afterPaint() } : {}) : requireDocument().save({ fields: "preserve" });
     if (options.onDraft) {
       void snapshot.catch(() => {});
       const notification = Promise.resolve(options.onDraft(result, change, snapshot));
@@ -3193,9 +3200,15 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
         const paragraph = paragraphs()[shift.paragraph];
         if (!paragraph) return false;
         const at = (offset: number) => ({ paragraphId: paragraph.id, offset });
-        return requireDocument().tryApplyTextSnapshot(next.bytes, {
-          selection: { start: at(shift.start), end: at(shift.end) }, text: next.replacementText,
-        }, { signal: lifetime.signal });
+        const replacement = { selection: { start: at(shift.start), end: at(shift.end) }, text: next.replacementText };
+        const options = { signal: lifetime.signal };
+        let expected = next.bytes;
+        if (next.equivalentSnapshots) {
+          const preview = await requireDocument().previewTextSnapshots([replacement], options);
+          if (!preview?.[0] || !next.equivalentSnapshots(preview[0], expected)) return false;
+          expected = preview[0];
+        }
+        return requireDocument().tryApplyTextSnapshot(expected, replacement, options);
       }
       let prepared = incoming && await prepare(incoming, lifetime.signal);
       const commit = async () => {
