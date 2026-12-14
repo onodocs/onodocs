@@ -3441,7 +3441,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
         }
         outlineSelection(); updateToolbar();
         if (mode === previousMode) await reviewPanel?.refresh(); else await reviewPanel?.setMode();
-        if (selection) activeView()?.setSelection(selection);
+        if (selection) activeView()?.setSelection(selection, false);
         syncInput();
         if (editingText && mode === "edit" && !root.activeElement && document.activeElement === document.body) input.focus({ preventScroll: true });
       };
