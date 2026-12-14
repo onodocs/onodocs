@@ -1,4 +1,4 @@
-import type { JournalHistory, JournalStep } from "@onodocs/sdk/collaboration";
+import type { JournalHistory, JournalIdentities, JournalStep } from "@onodocs/sdk/collaboration";
 import { showDictation, type EditorDictationOptions } from "./editor-dictation.js";
 import { showProtection, type EditorProtectionOptions } from "./editor-protection.js";
 export type { EditorDictationOptions } from "./editor-dictation.js";
@@ -94,6 +94,7 @@ export interface EditorOperationOptions {
   readonly scroll?: boolean;
 }
 export interface EditorSynchronization {
+  readonly identities?: JournalIdentities | undefined;
   readonly journal?: Readonly<{
     remoteStart: number;
     pending: readonly JournalStep[];
@@ -129,7 +130,7 @@ export interface WordEditor {
   fill(answers: FormAnswers, options?: EditorOperationOptions): Promise<void>;
   answers(): FormAnswers;
   completeForm(options?: EditorOperationOptions): Promise<Readonly<{ bytes: Uint8Array<ArrayBuffer>; answers: FormAnswers }>>;
-  open(input: ArrayBuffer | Uint8Array | Blob, name?: string, options?: EditorOperationOptions & Pick<EditorSynchronization, "operations">): Promise<void>;
+  open(input: ArrayBuffer | Uint8Array | Blob, name?: string, options?: EditorOperationOptions & Pick<EditorSynchronization, "operations" | "identities">): Promise<void>;
   restore(input: ArrayBuffer | Uint8Array | Blob, options?: EditorOperationOptions): Promise<void>;
   newDocument(options?: EditorOperationOptions): Promise<void>;
   execute(command: EditorCommand | undefined, update?: () => void | Promise<void>, options?: EditorOperationOptions): Promise<import("@onodocs/sdk").DocumentEditResult | import("@onodocs/sdk").DocumentReviewResult | undefined>;
@@ -693,7 +694,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     ++linkHoverSequence; preview.removeAttribute("title"); splitPages.removeAttribute("title");
     painter = undefined; painterSample = undefined; paintingBorders = false;
   }
-  async function mount(bytes: ArrayBuffer | Uint8Array | Blob, signal = lifetime.signal, operations?: EditorSynchronization["operations"]): Promise<void> {
+  async function mount(bytes: ArrayBuffer | Uint8Array | Blob, signal = lifetime.signal, operations?: EditorSynchronization["operations"], identities?: JournalIdentities): Promise<void> {
     resetPointerTools();
     let loading: CanvasDocument | undefined;
     const onProgress: BrowserOptions["onProgress"] = progress => {
@@ -702,10 +703,11 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
         loading = mountCanvas(progress.document);
     };
     const next = await prepare(bytes, signal, doc || operations?.length ? undefined : onProgress);
-    if (operations?.length) {
+    if (operations?.length || identities) {
       try {
-        const { replayJournal } = await import("@onodocs/sdk/collaboration");
-        await replayJournal(next, operations);
+        const { loadJournalIdentities, replayJournal } = await import("@onodocs/sdk/collaboration");
+        if (identities) loadJournalIdentities(next, identities);
+        if (operations?.length) await replayJournal(next, operations);
         signal.throwIfAborted();
       } catch (error) { next.dispose(); throw error; }
     }
@@ -723,13 +725,9 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     const target = next.bytes ? await prepare(next.bytes, lifetime.signal) : active;
     const rollback = target === active ? await active.captureState({ retainLayout: false }) : undefined;
     try {
+      if (next.identities) sdk.loadJournalIdentities(target, next.identities);
       const applied = await sdk.replayJournal(target, next.operations ?? []);
       const result = await journal.integrate(target, applied.slice(update.remoteStart), update.pending);
-      if (!result) {
-        await rollback?.restore();
-        update.complete(undefined);
-        return;
-      }
       const shifted = caret && sdk.shiftSelection(caret, result.remote);
       const restored = sdk.resolveSelection(target.snapshot(), shifted);
       lifetime.signal.throwIfAborted();
@@ -1085,7 +1083,10 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
   for (const surface of [preview, splitPages]) surface.addEventListener("click", selectObject, { capture: true });
   async function restoreSnapshot(entry: Snapshot, scroll = true): Promise<void> {
     await entry.state.restore();
-    if (documentPolicies.get(entry.document) !== reviewPolicy()) await mount(await entry.document.save({ fields: "preserve" }));
+    if (documentPolicies.get(entry.document) !== reviewPolicy()) {
+      const identities = options.onTransaction && (await import("@onodocs/sdk/collaboration")).journalIdentities(entry.document);
+      await mount(await entry.document.save({ fields: "preserve" }), lifetime.signal, undefined, identities);
+    }
     else if (doc !== entry.document) { await entry.document.setLayoutView(layoutPolicy()); await present(entry.document); }
     else { formPanel?.refresh(); await reviewPanel?.refresh(); }
     if (doc === entry.document) selection = entry.selection;
@@ -3345,10 +3346,11 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
           const start = range ? content.paragraphContext(range.start.paragraphId)?.ordinal ?? -1 : -1;
           const end = range ? content.paragraphContext(range.end.paragraphId)?.ordinal ?? -1 : -1;
           if (next.prepared) {
+            if (next.identities) (await import("@onodocs/sdk/collaboration")).loadJournalIdentities(next.prepared, next.identities);
             resetPointerTools();
             await present(next.prepared);
-          } else if (next.operations && next.bytes) {
-            await mount(next.bytes, lifetime.signal, next.operations);
+          } else if (next.bytes && (next.operations || next.identities)) {
+            await mount(next.bytes, lifetime.signal, next.operations, next.identities);
           } else if (next.operations) {
             const document = requireDocument();
             const previous = await document.captureState({ retainLayout: false });
@@ -3421,7 +3423,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       return enqueue(async () => {
         try {
           checkOperation(operation); signal.throwIfAborted();
-          await mount(bytes, signal, operation?.operations);
+          await mount(bytes, signal, operation?.operations, operation?.identities);
           signal.throwIfAborted();
           filename = name; clearHistory(undo); clearHistory(redo); journal?.clear(); formatting = {}; focus(operation?.scroll); report("Ready.");
         } catch (error) { signal.throwIfAborted(); throw error; }
