@@ -71,6 +71,7 @@ export interface EditorOptions {
   readonly onFormComplete?: (result: Readonly<{ bytes: Uint8Array<ArrayBuffer>; answers: FormAnswers }>) => void | Promise<void>;
   readonly review?: EditorReviewOptions;
   readonly onChange?: (editor: WordEditor, change: EditorChange) => void | Promise<void>;
+  readonly journalAllocation?: () => import("@onodocs/sdk/collaboration").JournalAllocation;
   readonly onTransaction?: (change: EditorChange) => void | Promise<void>;
   readonly onDraft?: (editor: WordEditor, change: EditorChange, snapshot: Promise<Uint8Array<ArrayBuffer>>) => void | Promise<void>;
   readonly onError?: (error: unknown) => void;
@@ -96,6 +97,7 @@ export interface EditorOperationOptions {
 export interface EditorSynchronization {
   readonly identities?: JournalIdentities | undefined;
   readonly journal?: Readonly<{
+    versions?: { base: number; head: number };
     remoteStart: number;
     pending: readonly JournalStep[];
     complete(operations: JournalStep[] | undefined): void;
@@ -134,6 +136,7 @@ export interface WordEditor {
   restore(input: ArrayBuffer | Uint8Array | Blob, options?: EditorOperationOptions): Promise<void>;
   newDocument(options?: EditorOperationOptions): Promise<void>;
   execute(command: EditorCommand | undefined, update?: () => void | Promise<void>, options?: EditorOperationOptions): Promise<import("@onodocs/sdk").DocumentEditResult | import("@onodocs/sdk").DocumentReviewResult | undefined>;
+  decideJournal(steps: readonly JournalStep[], revisions: readonly string[], accept: boolean, options?: EditorOperationOptions): Promise<void>;
   review(command: import("@onodocs/sdk").DocumentReviewCommand, options?: EditorOperationOptions): Promise<import("@onodocs/sdk").DocumentReviewResult>;
   select(selection: DocumentSelection, scroll?: boolean): void;
   find(text: string): readonly DocumentSelection[];
@@ -456,7 +459,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     };
     const { JournalHistory, JournalTransaction } = await import("@onodocs/sdk/collaboration");
     journal ??= new JournalHistory<EditorMode>();
-    const action = new JournalTransaction(document, selection);
+    const action = new JournalTransaction(document, selection, options.journalAllocation?.());
     return {
       operations: action.operations,
       edit: action.edit.bind(action),
@@ -727,8 +730,8 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     try {
       if (next.identities) sdk.loadJournalIdentities(target, next.identities);
       const applied = await sdk.replayJournal(target, next.operations ?? []);
-      const result = await journal.integrate(target, applied.slice(update.remoteStart), update.pending);
-      const shifted = caret && sdk.shiftSelection(caret, result.remote);
+      const result = await journal.integrate(target, applied.slice(update.remoteStart), update.pending, update.versions);
+      const shifted = caret && sdk.shiftSelection(result.selection(caret), result.remote);
       const restored = sdk.resolveSelection(target.snapshot(), shifted);
       lifetime.signal.throwIfAborted();
       resetPointerTools();
@@ -3433,6 +3436,28 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     restore(bytes, operation) { return enqueue(async () => { checkOperation(operation); editable(); const previous = await snapshot(); await mount(bytes); if (operation?.signal?.aborted) { await restoreSnapshot(previous, operation?.scroll); operation.signal.throwIfAborted(); } remember(undo, previous); clearHistory(redo); formatting = {}; focus(operation?.scroll); await changed({}); report("Version restored."); }); },
     newDocument(operation) { return enqueue(async () => { checkOperation(operation); if (mode !== "edit") throw new Error("Creating a document requires editing mode."); const signal = operation?.signal ? AbortSignal.any([lifetime.signal, operation.signal]) : lifetime.signal; await mount(await newDocumentBytes(signal), signal); filename = "document.docx"; clearHistory(undo); clearHistory(redo); formatting = {}; focus(operation?.scroll); report("Ready."); }); },
     execute(command, update, operation) { return enqueue(async () => { checkOperation(operation); const target = command && "selection" in command ? command.selection ?? operation?.selection : operation?.selection; if (target) selection = target; return apply(command, async () => { await update?.(); operation?.signal?.throwIfAborted(); }, operation?.scroll); }); },
+    decideJournal(steps, revisions, accept, operation) { return enqueue(async () => {
+      checkOperation(operation);
+      if (!options.onTransaction || mode !== "edit" && mode !== "review") throw new Error("Review is unavailable.");
+      const sdk = await import("@onodocs/sdk/collaboration");
+      const document = requireDocument(), previous = await snapshot();
+      const action = new sdk.JournalTransaction(document, selection, options.journalAllocation?.());
+      try {
+        await action.apply(steps);
+        if (revisions.length) await action.review({ kind: "revision", ids: [...revisions], accept });
+        operation?.signal?.throwIfAborted();
+      } catch (error) {
+        await restoreSnapshot(previous, operation?.scroll);
+        throw error;
+      }
+      journal ??= new sdk.JournalHistory<EditorMode>();
+      journal.record(action, mode);
+      resetDocumentSelection();
+      selection = paragraphs()[Math.max(0, Math.min(selectionIndex(previous, "start"), paragraphs().length - 1))]?.selection;
+      focus(operation?.scroll); updateToolbar();
+      await changed({ operations: action.operations });
+      await reviewPanel?.refresh();
+    }); },
     review(command, operation) { return enqueue(async () => {
       checkOperation(operation); requireDocument();
       if (mode !== "edit" && (mode !== "review" || !["comment", "reply", "resolveCommentThread", "deleteCommentThread", "revision"].includes(command.kind))) throw new Error("This review action is unavailable in the current mode.");
