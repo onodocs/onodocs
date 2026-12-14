@@ -1,3 +1,4 @@
+import type { JournalHistory, JournalStep } from "@onodocs/sdk/collaboration";
 import { showDictation, type EditorDictationOptions } from "./editor-dictation.js";
 import { showProtection, type EditorProtectionOptions } from "./editor-protection.js";
 export type { EditorDictationOptions } from "./editor-dictation.js";
@@ -70,11 +71,13 @@ export interface EditorOptions {
   readonly onFormComplete?: (result: Readonly<{ bytes: Uint8Array<ArrayBuffer>; answers: FormAnswers }>) => void | Promise<void>;
   readonly review?: EditorReviewOptions;
   readonly onChange?: (editor: WordEditor, change: EditorChange) => void | Promise<void>;
+  readonly onTransaction?: (change: EditorChange) => void | Promise<void>;
   readonly onDraft?: (editor: WordEditor, change: EditorChange, snapshot: Promise<Uint8Array<ArrayBuffer>>) => void | Promise<void>;
   readonly onError?: (error: unknown) => void;
   readonly commands?: readonly Readonly<{ id: string; label: string; modes?: readonly EditorMode[]; quickAccess?: boolean; icon?: string; ribbon?: Readonly<{ tab: string; group: string; icon?: string }>; execute: (editor: WordEditor) => void | Promise<void> }>[];
 }
 export interface EditorChange {
+  readonly operations?: readonly JournalStep[];
   readonly bytes?: Uint8Array<ArrayBuffer>;
   readonly history?: "undo" | "redo";
   readonly replaceAll?: Readonly<{ text: string; replacement: string }>;
@@ -91,6 +94,12 @@ export interface EditorOperationOptions {
   readonly scroll?: boolean;
 }
 export interface EditorSynchronization {
+  readonly journal?: Readonly<{
+    remoteStart: number;
+    pending: readonly JournalStep[];
+    complete(operations: JournalStep[] | undefined): void;
+  }>;
+  readonly operations?: readonly import("@onodocs/sdk/collaboration").JournalOperation[];
   readonly prepared?: BrowserDocument;
   readonly reviewSnapshot?: Readonly<{ bytes: Uint8Array; complete(applied: boolean): void }>;
   readonly shifts?: readonly import("@onodocs/sdk/collaboration").CollaborationShift[];
@@ -120,7 +129,7 @@ export interface WordEditor {
   fill(answers: FormAnswers, options?: EditorOperationOptions): Promise<void>;
   answers(): FormAnswers;
   completeForm(options?: EditorOperationOptions): Promise<Readonly<{ bytes: Uint8Array<ArrayBuffer>; answers: FormAnswers }>>;
-  open(input: ArrayBuffer | Uint8Array | Blob, name?: string, options?: EditorOperationOptions): Promise<void>;
+  open(input: ArrayBuffer | Uint8Array | Blob, name?: string, options?: EditorOperationOptions & Pick<EditorSynchronization, "operations">): Promise<void>;
   restore(input: ArrayBuffer | Uint8Array | Blob, options?: EditorOperationOptions): Promise<void>;
   newDocument(options?: EditorOperationOptions): Promise<void>;
   execute(command: EditorCommand | undefined, update?: () => void | Promise<void>, options?: EditorOperationOptions): Promise<import("@onodocs/sdk").DocumentEditResult | import("@onodocs/sdk").DocumentReviewResult | undefined>;
@@ -261,6 +270,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
   toolbarSize.observe(toolbar); toolbarSize.observe(preview);
   const lifetime = new AbortController(), undo: Snapshot[] = [], redo: Snapshot[] = [], controls = new Map<string, HTMLButtonElement | HTMLInputElement | HTMLSelectElement>();
   const historyStates = new Set<BrowserDocumentState>();
+  let journal: JournalHistory<EditorMode> | undefined;
   const stateDocuments = new Map<BrowserDocumentState, BrowserDocument>();
   const retainedDocuments = new Map<BrowserDocument, number>();
   const documentPolicies = new WeakMap<BrowserDocument, string>();
@@ -435,8 +445,31 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       const fallback = setTimeout(() => { cancelAnimationFrame(frame); resolve(); }, 32);
     });
   }
+  async function transaction() {
+    const document = requireDocument();
+    if (!options.onTransaction) return {
+      operations: [],
+      edit: document.edit.bind(document),
+      review: document.review.bind(document),
+      commit(previous: Snapshot) { remember(undo, previous); clearHistory(redo); },
+    };
+    const { JournalHistory, JournalTransaction } = await import("@onodocs/sdk/collaboration");
+    journal ??= new JournalHistory<EditorMode>();
+    const action = new JournalTransaction(document, selection);
+    return {
+      operations: action.operations,
+      edit: action.edit.bind(action),
+      review: action.review.bind(action),
+      commit(previous: Snapshot) { journal!.record(action, previous.mode); },
+    };
+  }
   async function changed(change: EditorChange): Promise<void> {
     readAloud?.close(); readAloud = undefined;
+    if (options.onTransaction && (change.operations?.length || change.history)) {
+      const notification = Promise.resolve(options.onTransaction(change));
+      void notification.catch(() => {});
+      changeNotifications.push(notification);
+    }
     if (!options.onChange && !options.onDraft) return;
     const snapshot = options.onDraft ? requireDocument().saveSnapshot(change.edit?.kind === "replace" && !document.hidden ? { deferUntil: afterPaint() } : {}) : requireDocument().save({ fields: "preserve" });
     if (options.onDraft) {
@@ -531,8 +564,10 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       const reviewControl = name === "review" || name.startsWith("view:") || name.startsWith("review:");
       control.disabled = !doc && !["open", "new"].includes(name) || mode !== "edit" && !["open", "save", "pdf", "print", "find", "mode", "formattingMarks", "merge:highlight", "view:gridlines", "zoom", "zoomOut", "zoomIn", "zoomReset", "zoomWidth", "zoomPage", "navigationPane", "selectionPane", "bookmark", "wordCount", "readAloud", "accessibility", "protect", "note:show", "note:return", "note:nextFootnote", "note:nextEndnote"].includes(name) && !reviewControl && !name.startsWith("view:");
       if (name === "view:read" && !allowedModes.includes("view")) control.disabled = true;
-      if (name === "undo") control.disabled = !undo.length || mode === "view" || mode !== "edit" && undo.at(-1)?.mode !== mode;
-      if (name === "redo") control.disabled = !redo.length || mode === "view" || mode !== "edit" && redo.at(-1)?.mode !== mode;
+      if (name === "undo" || name === "redo") {
+        const entry = journal ? journal.peek(name) : (name === "undo" ? undo : redo).at(-1);
+        control.disabled = !entry || mode === "view" || mode !== "edit" && entry.mode !== mode;
+      }
       if (["pageBreak", "blankPage", "breaks"].includes(name)) control.disabled ||= !!inTable || paragraph?.kind !== "paragraph" || paragraph.story !== "body";
       if (name === "dictate") control.disabled ||= !selection || !!selectedCells || !!selectedImage || !!selectedDrawing;
       if (["writing:rewrite", "writing:synonyms"].includes(name)) control.disabled ||= !selection || collapsed(selection) || !!selectedCells || !!selectedImage || !!selectedDrawing;
@@ -658,7 +693,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     ++linkHoverSequence; preview.removeAttribute("title"); splitPages.removeAttribute("title");
     painter = undefined; painterSample = undefined; paintingBorders = false;
   }
-  async function mount(bytes: ArrayBuffer | Uint8Array | Blob, signal = lifetime.signal): Promise<void> {
+  async function mount(bytes: ArrayBuffer | Uint8Array | Blob, signal = lifetime.signal, operations?: EditorSynchronization["operations"]): Promise<void> {
     resetPointerTools();
     let loading: CanvasDocument | undefined;
     const onProgress: BrowserOptions["onProgress"] = progress => {
@@ -666,11 +701,52 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       if (!loading && !disposed && !signal.aborted && progress.stage !== "ready" && progress.document.pages.length)
         loading = mountCanvas(progress.document);
     };
-    const next = await prepare(bytes, signal, doc ? undefined : onProgress);
+    const next = await prepare(bytes, signal, doc || operations?.length ? undefined : onProgress);
+    if (operations?.length) {
+      try {
+        const { replayJournal } = await import("@onodocs/sdk/collaboration");
+        await replayJournal(next, operations);
+        signal.throwIfAborted();
+      } catch (error) { next.dispose(); throw error; }
+    }
     await present(next, loading);
   }
   function mountCanvas(source: Parameters<typeof createDocument>[0]): CanvasDocument {
     return createDocument(source, { container: preview, viewOptions: { pageMovement, zoom: zoom === "fit-page" ? "fit-width" : zoom, input, onVisiblePagesChange: refreshTableHandles, onSelectionChange: next => { if (!secondaryActive) selectionChanged(next); } } });
+  }
+  async function synchronizeJournal(next: EditorSynchronization, update: NonNullable<EditorSynchronization["journal"]>) {
+    const sdk = await import("@onodocs/sdk/collaboration");
+    journal ??= new sdk.JournalHistory<EditorMode>();
+    const active = requireDocument();
+    const caret = selection && sdk.mapJournalSelection(selection, point =>
+      ({ ...point, paragraphId: sdk.journalAddress(active.snapshot(), point.paragraphId) }));
+    const target = next.bytes ? await prepare(next.bytes, lifetime.signal) : active;
+    const rollback = target === active ? await active.captureState({ retainLayout: false }) : undefined;
+    try {
+      const applied = await sdk.replayJournal(target, next.operations ?? []);
+      const result = await journal.integrate(target, applied.slice(update.remoteStart), update.pending);
+      if (!result) {
+        await rollback?.restore();
+        update.complete(undefined);
+        return;
+      }
+      const shifted = caret && sdk.shiftSelection(caret, result.remote);
+      const restored = sdk.resolveSelection(target.snapshot(), shifted);
+      lifetime.signal.throwIfAborted();
+      resetPointerTools();
+      if (target !== active) await present(target);
+      else { resetDocumentSelection(); formPanel?.refresh(); }
+      selection = restored ?? paragraphs()[0]?.selection;
+      result.commit();
+      update.complete(result.operations);
+    } catch (error) {
+      await rollback?.restore();
+      if (!update.pending.length || lifetime.signal.aborted) throw error;
+      update.complete(undefined);
+    } finally {
+      rollback?.dispose();
+      if (target !== doc) target.dispose();
+    }
   }
   function resetDocumentSelection() {
     for (const outline of objectOutlines.splice(0)) outline.dispose(); selectedDrawing = undefined; selectedImage = undefined; selectedCells = undefined;
@@ -708,29 +784,32 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
   }
   async function apply(command: EditorCommand | undefined, update?: () => void | Promise<void>, scroll = true): Promise<import("@onodocs/sdk").DocumentEditResult | import("@onodocs/sdk").DocumentReviewResult | undefined> {
     let change: import("@onodocs/sdk").DocumentEditResult | import("@onodocs/sdk").DocumentReviewResult | undefined;
-    editable(); const previous = await snapshot(), beforeQuery = requireDocument().snapshot(), edit = command ? { ...command, selection: requireSelection() } as DocumentEdit : undefined;
-    if (command) {
+    editable(); const previous = await snapshot(), beforeQuery = requireDocument().snapshot();
+    const edit = command && ("before" in command || "after" in command || "targetId" in command && command.kind !== "field" ||
+      command.kind === "table" || command.kind === "batch" || command.kind === "imageProperties" ||
+      command.kind === "shapeProperties" || command.kind === "chartProperties" || command.kind === "groupProperties"
+      ? command : { ...command, selection: requireSelection() }) as DocumentEdit | undefined;
+    const actions = await transaction();
+    async function applyCommand(command: EditorCommand) {
       const drawingIndex = selectedDrawing ? requireDocument().content.descendants().all().filter(element => element.kind === "drawing").findIndex(element => element.id === selectedDrawing) : -1;
       const imageIndex = selectedImage ? requireDocument().content.images().all().findIndex(image => image.id === selectedImage) : -1;
       const review = options.review ? await requireDocument().readReview() : undefined;
       if (review?.tracking && command.kind !== "replace" && command.kind !== "format") throw new Error("Stop tracking before changing document structure.");
       if (review?.tracking && command.kind === "format") {
         const range = requireSelection(), all = paragraphs(), index = all.findIndex(p => p.id === range.start.paragraphId), endIndex = all.findIndex(p => p.id === range.end.paragraphId);
-        change = await requireDocument().review({ kind: "trackedFormat", selection: range, formatting: command.formatting, identity: options.review!.identity() });
+        change = await actions.review({ kind: "trackedFormat", selection: range, formatting: command.formatting, identity: options.review!.identity() });
         selection = { start: { ...range.start, paragraphId: paragraphs()[index]!.id }, end: { ...range.end, paragraphId: paragraphs()[endIndex]!.id } };
       } else if (review && command.kind === "replace" && requiresReviewReplacement(review, requireSelection(), command)) {
         const range = requireSelection(), index = paragraphs().findIndex(p => p.id === range.start.paragraphId);
-        change = await requireDocument().review(review.tracking ? { kind: "trackedReplace", selection: range, text: command.text, identity: options.review!.identity() } : { kind: "replaceText", selection: range, text: command.text, paragraphBreaks: command.paragraphBreaks === true });
+        change = await actions.review(review.tracking ? { kind: "trackedReplace", selection: range, text: command.text, identity: options.review!.identity() } : { kind: "replaceText", selection: range, text: command.text, paragraphBreaks: command.paragraphBreaks === true });
         const lines = !review.tracking && command.paragraphBreaks === true ? command.text.split("\n") : [command.text], caret = { paragraphId: paragraphs()[index + lines.length - 1]!.id, offset: (lines.length === 1 ? range.start.offset : 0) + lines.at(-1)!.length }; selection = { start: caret, end: caret };
         if (command.formatting && command.text.length) {
           const inserted = { start: { paragraphId: paragraphs()[index]!.id, offset: range.start.offset }, end: caret };
-          try {
-            if (review.tracking) change = await requireDocument().review({ kind: "trackedFormat", selection: inserted, formatting: command.formatting, identity: options.review!.identity() });
-            else change = await requireDocument().edit({ kind: "format", selection: inserted, formatting: command.formatting });
-          } catch (error) { await restoreSnapshot(previous, scroll); throw error; }
+          if (review.tracking) change = await actions.review({ kind: "trackedFormat", selection: inserted, formatting: command.formatting, identity: options.review!.identity() });
+          else change = await actions.edit({ kind: "format", selection: inserted, formatting: command.formatting });
           selection = { start: { ...caret, paragraphId: paragraphs()[index + lines.length - 1]!.id }, end: { ...caret, paragraphId: paragraphs()[index + lines.length - 1]!.id } };
         }
-      } else { const result = await requireDocument().edit({ ...command, selection: requireSelection() } as DocumentEdit); selection = result.selection; change = result;
+      } else { const result = await actions.edit(edit!); selection = result.selection; change = result;
         const propertyOnly = (edit: EditorCommand): boolean => edit.kind === "bibliographyStyle" || edit.kind === "bibliographySource" || edit.kind === "page" || edit.kind === "watermark" || edit.kind === "theme" || edit.kind === "documentProperties" || edit.kind === "properties" || edit.kind === "paragraphStyle" || edit.kind === "batch" && edit.commands.every(propertyOnly);
         selectedCells = propertyOnly(command) ? previous.cells : undefined;
         if (propertyOnly(command) || command.kind === "list" || command.kind === "batch" && command.commands.every(edit => edit.kind === "properties" || edit.kind === "list")) {
@@ -759,10 +838,16 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       if ((command.kind === "shapeGroup" || command.kind === "chart" || command.kind === "shape" || command.kind === "group") && selection) selectedDrawing = requireDocument().content.within(requireDocument().content.get(selection.start.paragraphId)!).descendants().all().find(element => element.kind === "drawing")?.id;
       selectedImage = (command.kind === "imageProperties" && !command.remove || visualPropertiesOnly) ? requireDocument().content.images().at(imageIndex)?.id : undefined;
     }
-    try { await update?.(); } catch (error) { await restoreSnapshot(previous, scroll); throw error; }
+    try {
+      if (command) await applyCommand(command);
+      await update?.();
+    } catch (error) {
+      await restoreSnapshot(previous, scroll);
+      throw error;
+    }
     outlineSelection(command?.kind === "replace");
-    remember(undo, previous); clearHistory(redo); await activeView()?.whenRendered({ visibleOnly: true }); focus(scroll); updateToolbar(); report("Document changed.");
-    await changed({ before: beforeQuery, get paragraphs() { return beforeQuery.paragraphs().all(); }, ...(edit ? { edit } : {}) });
+    actions.commit(previous); await activeView()?.whenRendered({ visibleOnly: true }); focus(scroll); updateToolbar(); report("Document changed.");
+    await changed({ operations: actions.operations, before: beforeQuery, get paragraphs() { return beforeQuery.paragraphs().all(); }, ...(edit ? { edit } : {}) });
     await reviewPanel?.refresh();
     return change;
   }
@@ -1011,6 +1096,23 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     formatting = entry.formatting; entry.restoreState?.(); focus(scroll); selectedCells = entry.cells; selectedDrawing = entry.drawingIndex === undefined ? undefined : requireDocument().content.descendants().all().filter(element => element.kind === "drawing")[entry.drawingIndex]?.id; selectedImage = entry.imageIndex === undefined ? undefined : requireDocument().content.images().at(entry.imageIndex)?.id; outlineSelection();
   }
   async function history(direction: "undo" | "redo", signal?: AbortSignal, scroll = true): Promise<void> {
+    if (journal) {
+      const entry = journal.peek(direction);
+      if (!entry) return;
+      if (mode === "view" || mode !== "edit" && entry.mode !== mode) throw new Error("This history operation is unavailable in the current mode.");
+      const document = requireDocument(), previous = await snapshot();
+      const result = await journal.apply(document, direction, selection, signal).catch(async error => {
+        await restoreSnapshot(previous, scroll);
+        throw error;
+      });
+      if (!result) return;
+      resetDocumentSelection();
+      selection = result.selection ?? paragraphs()[0]?.selection;
+      formatting = {}; focus(scroll); updateToolbar();
+      await changed({ history: direction, operations: result.operations });
+      await reviewPanel?.refresh();
+      return;
+    }
     requireDocument(); const from = direction === "undo" ? undo : redo, to = direction === "undo" ? redo : undo, entry = from.at(-1);
     if (mode === "view" || mode !== "edit" && entry && entry.mode !== mode) throw new Error("This history operation is unavailable in the current mode.");
     if (!entry) return;
@@ -3236,20 +3338,35 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
           const control = controls.get("mode");
           if (control instanceof HTMLSelectElement) control.replaceChildren(...allowedModes.map(value => new Option(modeLabels[value], value)));
         }
-        if (next.bytes || next.prepared || next.reviewSnapshot) {
+        if (next.journal) {
+          await synchronizeJournal(next, next.journal);
+        } else if (next.bytes || next.prepared || next.reviewSnapshot || next.operations) {
           const range = selection, content = requireDocument().content;
           const start = range ? content.paragraphContext(range.start.paragraphId)?.ordinal ?? -1 : -1;
           const end = range ? content.paragraphContext(range.end.paragraphId)?.ordinal ?? -1 : -1;
           if (next.prepared) {
             resetPointerTools();
             await present(next.prepared);
+          } else if (next.operations && next.bytes) {
+            await mount(next.bytes, lifetime.signal, next.operations);
+          } else if (next.operations) {
+            const document = requireDocument();
+            const previous = await document.captureState({ retainLayout: false });
+            try {
+              const { replayJournal } = await import("@onodocs/sdk/collaboration");
+              await replayJournal(document, next.operations);
+            } catch (error) {
+              await previous.restore();
+              throw error;
+            } finally { previous.dispose(); }
+            resetPointerTools(); resetDocumentSelection(); formPanel?.refresh();
           } else if (next.reviewSnapshot) {
             const applied = await requireDocument().tryApplyReviewSnapshot(next.reviewSnapshot.bytes, { signal: lifetime.signal });
             next.reviewSnapshot.complete(applied);
             if (!applied) return;
             resetPointerTools(); resetDocumentSelection(); formPanel?.refresh();
           } else if (!await applyReplacement(next)) await mount(next.bytes!);
-          clearHistory(undo); clearHistory(redo); formatting = {};
+          clearHistory(undo); clearHistory(redo); journal?.clear(); formatting = {};
           const all = paragraphs();
           const shifted = (index: number, offset: number) => {
             for (const shift of next.shifts ?? []) {
@@ -3304,9 +3421,9 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       return enqueue(async () => {
         try {
           checkOperation(operation); signal.throwIfAborted();
-          await mount(bytes, signal);
+          await mount(bytes, signal, operation?.operations);
           signal.throwIfAborted();
-          filename = name; clearHistory(undo); clearHistory(redo); formatting = {}; focus(operation?.scroll); report("Ready.");
+          filename = name; clearHistory(undo); clearHistory(redo); journal?.clear(); formatting = {}; focus(operation?.scroll); report("Ready.");
         } catch (error) { signal.throwIfAborted(); throw error; }
         finally { if (opening === controller) opening = undefined; }
       }, true, signal);
@@ -3318,11 +3435,18 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       checkOperation(operation); requireDocument();
       if (mode !== "edit" && (mode !== "review" || !["comment", "reply", "resolveCommentThread", "deleteCommentThread", "revision"].includes(command.kind))) throw new Error("This review action is unavailable in the current mode.");
       const previous = await snapshot(), before = paragraphs();
-      const change = await requireDocument().review(command);
-      if (operation?.signal?.aborted) { await restoreSnapshot(previous, operation?.scroll); operation.signal.throwIfAborted(); }
+      const actions = await transaction();
+      let change;
+      try {
+        change = await actions.review(command);
+        operation?.signal?.throwIfAborted();
+      } catch (error) {
+        await restoreSnapshot(previous, operation?.scroll);
+        throw error;
+      }
       const all = paragraphs(), paragraph = all[Math.min(selectionIndex(previous, "start"), all.length - 1)];
       if (paragraph) { const caret = { paragraphId: paragraph.id, offset: Math.min(previous.selection.start.offset, paragraph.text.length) }; selection = { start: caret, end: caret }; }
-      remember(undo, previous); clearHistory(redo); focus(operation?.scroll); updateToolbar(); await changed({ review: command, paragraphs: before }); await reviewPanel?.refresh();
+      actions.commit(previous); focus(operation?.scroll); updateToolbar(); await changed({ review: command, paragraphs: before, operations: actions.operations }); await reviewPanel?.refresh();
       return change;
     }); },
     select(range, scroll) { requireDocument(); selectedCells = undefined; selectedDrawing = undefined; selectedImage = undefined; selection = range; focus(scroll); outlineSelection(); updateToolbar(); },
@@ -3334,15 +3458,16 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       if (!matches.length) return;
       const previous = await snapshot();
       const review = options.review ? await requireDocument().readReview() : undefined;
+      const actions = await transaction();
       try { for (const { range, index } of matches.reverse()) {
         const paragraphId = paragraphs()[index]!.id, target = { start: { paragraphId, offset: range.start.offset }, end: { paragraphId, offset: range.end.offset } };
         if (review && (review.tracking || review.comments.length || review.revisions.length)) {
-          await requireDocument().review(review.tracking ? { kind: "trackedReplace", selection: target, text: replacement, identity: options.review!.identity() } : { kind: "replaceText", selection: target, text: replacement });
+          await actions.review(review.tracking ? { kind: "trackedReplace", selection: target, text: replacement, identity: options.review!.identity() } : { kind: "replaceText", selection: target, text: replacement });
           const caret = { paragraphId: paragraphs()[index]!.id, offset: range.start.offset + replacement.length }; selection = { start: caret, end: caret };
-        } else selection = (await requireDocument().edit({ kind: "replace", selection: target, text: replacement, paragraphBreaks: false })).selection;
+        } else selection = (await actions.edit({ kind: "replace", selection: target, text: replacement, paragraphBreaks: false })).selection;
       } operation?.signal?.throwIfAborted(); }
       catch (error) { await restoreSnapshot(previous, operation?.scroll); throw error; }
-      remember(undo, previous); clearHistory(redo); focus(operation?.scroll); await changed({ replaceAll: { text, replacement } }); await reviewPanel?.refresh();
+      actions.commit(previous); focus(operation?.scroll); await changed({ operations: actions.operations, replaceAll: { text, replacement } }); await reviewPanel?.refresh();
     }); },
     async undo(operation) { await formPanel?.flush(); return enqueue(() => { checkOperation(operation); return history("undo", operation?.signal, operation?.scroll); }); }, async redo(operation) { await formPanel?.flush(); return enqueue(() => { checkOperation(operation); return history("redo", operation?.signal, operation?.scroll); }); },
     async save() { await formPanel?.flush(); return enqueue(() => requireDocument().save({ onFieldStatus: fieldNotice })); }, async pdf() { await formPanel?.flush(); return enqueue(() => requireDocument().pdf({ onFieldStatus: fieldNotice })); },
