@@ -1,4 +1,4 @@
-import type { JournalHistory, JournalIdentities, JournalStep } from "@onodocs/sdk/collaboration";
+import type { CopyReference, PasteTarget, JournalHistory, JournalIdentities, JournalStep } from "@onodocs/sdk/collaboration";
 import { showDictation, type EditorDictationOptions } from "./editor-dictation.js";
 import { showProtection, type EditorProtectionOptions } from "./editor-protection.js";
 export type { EditorDictationOptions } from "./editor-dictation.js";
@@ -71,6 +71,11 @@ export interface EditorOptions {
   readonly onFormComplete?: (result: Readonly<{ bytes: Uint8Array<ArrayBuffer>; answers: FormAnswers }>) => void | Promise<void>;
   readonly review?: EditorReviewOptions;
   readonly onChange?: (editor: WordEditor, change: EditorChange) => void | Promise<void>;
+  readonly clipboard?: {
+    source(): { source_document_id: string; source_revision: string } | undefined;
+    copySelection: typeof import("@onodocs/sdk/collaboration").copySelection;
+    paste(reference: CopyReference, target: PasteTarget, apply: (steps: JournalStep[]) => Promise<void>): Promise<void>;
+  };
   readonly journalAllocation?: () => import("@onodocs/sdk/collaboration").JournalAllocation;
   readonly onTransaction?: (change: EditorChange) => void | Promise<void>;
   readonly onDraft?: (editor: WordEditor, change: EditorChange, snapshot: Promise<Uint8Array<ArrayBuffer>>) => void | Promise<void>;
@@ -1151,7 +1156,54 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     }
     return width;
   }
+  function nativeSelection(host: NonNullable<typeof options.clipboard>, intoTable = false) {
+    const doc = requireDocument(), range = requireSelection();
+    const paragraph = doc.content.get(range.start.paragraphId);
+    if (selectedCells || intoTable && paragraph && doc.content.within(paragraph).closest("table").first()) {
+      const { table, row, cell } = selectedTable();
+      return host.copySelection(doc, { tableId: table.id, rowIndex: selectedCells?.rowIndex ?? table.rows.indexOf(row),
+        columnIndex: selectedCells?.columnIndex ?? cell.columnIndex, rowCount: selectedCells?.rowCount ?? 1,
+        columnCount: selectedCells?.columnCount ?? 1 });
+    }
+    return host.copySelection(doc, range);
+  }
+  function withReference(kind: string, content: ReturnType<typeof writeClipboard>) {
+    const host = options.clipboard;
+    if (!host || kind !== "copy" || selectedDrawing || selectedImage) return content;
+    const source = host.source();
+    if (!source) return content;
+    const reference = encodeURIComponent(JSON.stringify({ ...source, ...nativeSelection(host) }));
+    return { ...content, html: '<div data-onodocs-reference="' + reference + '">' + content.html + '</div>' };
+  }
+  async function pasteReference(host: NonNullable<typeof options.clipboard>, value: string) {
+    const reference: CopyReference = JSON.parse(decodeURIComponent(value));
+    const sdk = await import("@onodocs/sdk/collaboration");
+    const doc = requireDocument(), target = nativeSelection(host, "cells" in reference);
+    const action = new sdk.JournalTransaction(doc, selection, options.journalAllocation?.());
+    await host.paste(reference, target, async steps => {
+      await action.apply(steps);
+      journal ??= new sdk.JournalHistory<EditorMode>();
+      journal.record(action, mode);
+      resetDocumentSelection();
+      const step = steps[0];
+      if (step?.kind === "spliceChildren") {
+        const last = step.insert.at(-1)!;
+        const item = sdk.journalElement(doc.snapshot(), last.id);
+        const paragraph = item.kind === "paragraph" ? item : doc.content.within(item).paragraphs().all().at(-1);
+        if (paragraph) {
+          const slice = step.word && "copy" in step.word && step.word.destination;
+          const suffix = slice && "start" in slice ? slice.lastLength - slice.end : 0;
+          const point = { paragraphId: paragraph.id, offset: Math.max(0, paragraph.text.length - suffix) };
+          selection = { start: point, end: point };
+        }
+      }
+      focus(); updateToolbar();
+    });
+    await changed({});
+  }
   async function pasteContent(clipboard: { html: string; text: string; image?: Blob }): Promise<void> {
+    const token = options.clipboard && /data-onodocs-reference="([^"]*)"/.exec(clipboard.html);
+    if (token && options.clipboard) return pasteReference(options.clipboard, token[1]!);
     const paragraph = requireDocument().content.get(requireSelection().start.paragraphId), inTable = paragraph && requireDocument().content.within(paragraph).closest("table").first();
     const grid = readClipboardCells(clipboard.html, clipboard.text);
     if (grid) {
@@ -1246,7 +1298,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     if (pending || selectedDrawing || requireDocument().content.images().first() || requireDocument().content.descendants().all().some(element => element.kind === "drawing")) {
       event(async () => {
         const content = enqueue(async () => {
-          return prepareClipboard();
+          return withReference(kind, await prepareClipboard());
         });
         const written = navigator.clipboard.write([new ClipboardItem({ "text/plain": content.then(value => new Blob([value.text], { type: "text/plain" })), "text/html": content.then(value => new Blob([value.html], { type: "text/html" })) })]);
         const copying = clipboardWrite = Promise.all([content, written]).then(([value]) => value);
@@ -1259,7 +1311,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       return;
     }
     let content: ReturnType<typeof writeClipboard>;
-    try { content = clipboardContent(); } catch (error) { report(error instanceof Error ? error.message : String(error)); return; }
+    try { content = withReference(kind, clipboardContent()); } catch (error) { report(error instanceof Error ? error.message : String(error)); return; }
     e.clipboardData.setData("text/plain", content.text); e.clipboardData.setData("text/html", content.html);
     if (kind === "cut" && mode === "edit") event(() => enqueue(() => remove(false)));
   });
@@ -1376,7 +1428,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     if (value && painter) await paintFormatting();
   });
   for (const kind of ["copy", "cut"] as const) button(kind, kind === "copy" ? "Copy" : "Cut", () => enqueue(async () => {
-    const content = await prepareClipboard();
+    const content = withReference(kind, await prepareClipboard());
     try { await navigator.clipboard.write([new ClipboardItem({ "text/plain": new Blob([content.text], { type: "text/plain" }), "text/html": new Blob([content.html], { type: "text/html" }) })]); }
     catch { throw new Error(`Clipboard access was unavailable. Select the text and use ${kind === "copy" ? "Ctrl+C or ⌘C" : "Ctrl+X or ⌘X"}.`); }
     if (kind === "cut") await remove(false); else report(selectedImage ? "Copied picture." : selectedDrawing ? "Copied chart." : selectedCells ? "Copied table cells." : "Copied formatted text.");
