@@ -92,6 +92,7 @@ export interface EditorOperationOptions {
 }
 export interface EditorSynchronization {
   readonly prepared?: BrowserDocument;
+  readonly reviewSnapshot?: Readonly<{ bytes: Uint8Array; complete(applied: boolean): void }>;
   readonly shifts?: readonly import("@onodocs/sdk/collaboration").CollaborationShift[];
   readonly replacementText?: string;
   readonly equivalentSnapshots?: import("@onodocs/sdk/collaboration").CompareSnapshots;
@@ -671,9 +672,12 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
   function mountCanvas(source: Parameters<typeof createDocument>[0]): CanvasDocument {
     return createDocument(source, { container: preview, viewOptions: { pageMovement, zoom: zoom === "fit-page" ? "fit-width" : zoom, input, onVisiblePagesChange: refreshTableHandles, onSelectionChange: next => { if (!secondaryActive) selectionChanged(next); } } });
   }
-  async function present(next: BrowserDocument, loading?: CanvasDocument): Promise<void> {
+  function resetDocumentSelection() {
     for (const outline of objectOutlines.splice(0)) outline.dispose(); selectedDrawing = undefined; selectedImage = undefined; selectedCells = undefined;
     readAloud?.close(); readAloud = undefined;
+  }
+  async function present(next: BrowserDocument, loading?: CanvasDocument): Promise<void> {
+    resetDocumentSelection();
     const splitScroll = splitPages.scrollTop, primaryScroll = preview.scrollTop, wasSecondary = secondaryActive, editing = root.activeElement === input;
     canvas?.dispose(); splitView = undefined; secondaryActive = false; const previous = doc; doc = next; if (previous && !retainedDocuments.has(previous)) previous.dispose();
     canvas = loading ?? mountCanvas(doc);
@@ -3232,13 +3236,18 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
           const control = controls.get("mode");
           if (control instanceof HTMLSelectElement) control.replaceChildren(...allowedModes.map(value => new Option(modeLabels[value], value)));
         }
-        if (next.bytes || next.prepared) {
+        if (next.bytes || next.prepared || next.reviewSnapshot) {
           const range = selection, content = requireDocument().content;
           const start = range ? content.paragraphContext(range.start.paragraphId)?.ordinal ?? -1 : -1;
           const end = range ? content.paragraphContext(range.end.paragraphId)?.ordinal ?? -1 : -1;
           if (next.prepared) {
             resetPointerTools();
             await present(next.prepared);
+          } else if (next.reviewSnapshot) {
+            const applied = await requireDocument().tryApplyReviewSnapshot(next.reviewSnapshot.bytes, { signal: lifetime.signal });
+            next.reviewSnapshot.complete(applied);
+            if (!applied) return;
+            resetPointerTools(); resetDocumentSelection(); formPanel?.refresh();
           } else if (!await applyReplacement(next)) await mount(next.bytes!);
           clearHistory(undo); clearHistory(redo); formatting = {};
           const all = paragraphs();

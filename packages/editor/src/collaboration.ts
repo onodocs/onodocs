@@ -229,7 +229,26 @@ export async function openCollaborativeEditor(options: CollaborativeEditorOption
       } else {
         const apply: typeof accept = async prepared => { await changes; return accept(prepared); };
         if (replacementText !== undefined) await editor.synchronize(apply);
-        if (replacementText === undefined) await editor.synchronize(apply, incoming ? decodeCollaborationBytes(received.bytes) : undefined);
+        if (replacementText === undefined) {
+          const bytes = incoming ? decodeCollaborationBytes(received.bytes) : undefined;
+          let needsOpen = true;
+          if (bytes && !saved && displayedToken === request.token && !accessRevoked && received.identity.role === shared.identity.role) {
+            needsOpen = false;
+            await editor.synchronize(async () => {
+              await changes;
+              if (draft) return accept();
+              return {
+                ...(received.shifts && { shifts: received.shifts }),
+                reviewSnapshot: { bytes, complete(applied) {
+                  if (!applied) { needsOpen = true; return; }
+                  shared = received; displayToken = received.token; state = "connected";
+                  undoDrafts.length = redoDrafts.length = 0;
+                } },
+              };
+            });
+          }
+          if (needsOpen) await editor.synchronize(apply, bytes);
+        }
       }
       if (displayToken) displayedToken = displayToken;
     } catch (error) {
