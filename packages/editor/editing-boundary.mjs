@@ -6,7 +6,7 @@ const composition = new Set(["index.ts", "application.ts", "editor.ts", "collabo
 const imports = new Map([
   ["@onodocs/sdk", new Set(`
     BibliographyLibrary BibliographySource BibliographySourceEdit CellProperties ChartData CitationEdit CitationInstruction
-    DocumentDifference DocumentDrawing DocumentEdit DocumentElement DocumentGeometry DocumentImage DocumentParagraph
+    DocumentDifference DocumentDrawing DocumentEdit DocumentElement DocumentFragment DocumentGeometry DocumentImage DocumentParagraph
     DocumentParagraphStyle DocumentQuery DocumentReview DocumentReviewCommand DocumentRun DocumentSelection DocumentTable
     DocumentTextRange DocumentTheme DocumentVersion DrawingShadow EquationBorderBoxProperties EquationBoxProperties
     EquationElement EquationScript EquationSpacingRule EquationTextStyle ParagraphContent ParagraphProperties

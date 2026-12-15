@@ -37,12 +37,12 @@ import { createNavigationPane } from "./editor-navigation.js";
 import { formattingMarks } from "./editor-formatting-marks.js";
 import { createDocument, type CanvasDocument, type DocumentView, type DocumentAttachment } from "@onodocs/canvas";
 import type { DocumentEdit, DocumentParagraph, DocumentSelection, TextFormatting, ParagraphPropertyPatch, DocumentParagraphStyle } from "@onodocs/sdk";
-import { compareDocuments, createDocumentModel, createDocument as inspectBlank, textHighlightColors, standardTableStyles } from "@onodocs/sdk";
+import { compareDocuments, copyFragment, fragmentEdit, fragmentJSON, createDocumentModel, createDocument as inspectBlank, textHighlightColors, standardTableStyles } from "@onodocs/sdk";
 import { createForm, createFormDefinition, type DocumentForm, type FormAnswers, type FormDefinition } from "@onodocs/sdk/forms";
 import { createFormPanel } from "./form-panel.js";
 import { configureChartForm } from "./editor-chart.js";
 import { editorIcons } from "./editor-icons.js";
-import { createClipboardChart, createClipboardImage, readImageFile, readClipboard, writeClipboard, readClipboardCells, writeClipboardCells } from "./editor-clipboard.js";
+import { clipboardObject, readImageFile, readClipboard, writeClipboard, readClipboardCells, writeClipboardCells } from "./editor-clipboard.js";
 import { createReviewPanel } from "./editor-review.js";
 export { createTemplateEditor } from "./template-editor.js";
 export type { TemplateEditor, TemplateEditorOptions } from "./template-editor.js";
@@ -189,6 +189,10 @@ function reviewSelection(before: Snapshot["content"], after: Snapshot["content"]
   const start = map(range.start, false);
   return { start, end: range.start.paragraphId === range.end.paragraphId && range.start.offset === range.end.offset ? start : map(range.end, true) };
 }
+
+type NativeClipboard = { key: string; fragment: ReturnType<typeof copyFragment> };
+type ClipboardCopy = ReturnType<typeof writeClipboard> & { native?: NativeClipboard };
+let localClipboard: NativeClipboard | undefined;
 
 export function createEditor(options: EditorOptions): WordEditor {
   const previewFontFamily = options.previewFontFamily ?? ((family: string) => family);
@@ -398,7 +402,8 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
   let stylePane: HTMLElement | undefined, styleFilter: HTMLInputElement | undefined, styleList: HTMLElement | undefined;
   let styleSnapshot: ReturnType<BrowserDocument["snapshot"]> | undefined;
   let styleChoices: readonly DocumentParagraphStyle[] = [];
-  let clipboardWrite: Promise<ReturnType<typeof writeClipboard>> | undefined;
+  let clipboardWrite: Promise<ClipboardCopy> | undefined;
+  let clipboardKey: string | undefined;
   let opening: AbortController | undefined;
   let inputText = "", inputStart = 0, inputEnd = 0;
   let inputParagraphs: { id: string; start: number; length: number }[] = [];
@@ -629,7 +634,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       if (["closeHeaderFooter", "goHeader", "goFooter"].includes(name)) control.disabled ||= paragraph?.kind !== "paragraph" || !["header", "footer"].includes(paragraph.story ?? "");
       if (["page", "paperSize", "orientation", "pageMargins", "columns", "lineNumbers"].includes(name)) control.disabled ||= paragraph?.kind !== "paragraph" || paragraph.sectionIndex === undefined;
       if (["clearFormatting", "changeCase"].includes(name)) control.disabled ||= !selection || collapsed(selection) || !!selectedCells;
-      if (name === "copy" || name === "cut") control.disabled ||= !selectedImage && !(drawing && drawing.kind === "drawing" && drawing.chart) && !selectedCells && (!selection || collapsed(selection));
+      if (name === "copy" || name === "cut") control.disabled ||= !selectedImage && !(drawing && drawing.kind === "drawing" && (drawing.chart || drawing.shape || drawing.group)) && !selectedCells && (!selection || collapsed(selection));
       if (name.startsWith("table:")) control.disabled ||= !inTable;
       if (["table:mergeCells", "table:unmergeCells"].includes(name)) control.disabled ||= !selectedCells;
       if (["review:newComment", "review:insertComment", "review:deleteComment", "review:accept", "review:reject", "review:acceptAll", "review:rejectAll"].includes(name)) control.disabled ||= mode !== "edit" && mode !== "review";
@@ -938,7 +943,8 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
           selection = { start: point(previous.selection.start, selectionIndex(previous, "start")), end: point(previous.selection.end, selectionIndex(previous, "end")) };
         }
       }
-      if (command.kind === "replace" || command.kind === "paste" || command.kind === "pasteTable") formatting = {};
+      const last = command.kind === "batch" ? command.commands.at(-1) : command;
+      if (last?.kind === "replace" || last?.kind === "paste" || last?.kind === "pasteTable") formatting = {};
       const visualPropertiesOnly = command.kind === "batch" && command.commands.every(edit => (edit.kind === "chartProperties" || edit.kind === "imageProperties" || edit.kind === "shapeProperties" || edit.kind === "groupProperties") && !edit.remove);
       selectedDrawing = ((command.kind === "chartProperties" || command.kind === "shapeProperties" || command.kind === "groupProperties") && !command.remove || visualPropertiesOnly) ? previous.drawingId : undefined;
       if ((command.kind === "shapeGroup" || command.kind === "chart" || command.kind === "shape" || command.kind === "group") && selection) selectedDrawing = requireDocument().content.within(requireDocument().content.get(selection.start.paragraphId)!).descendants().all().find(element => element.kind === "drawing")?.id;
@@ -1259,29 +1265,31 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     }
     return width;
   }
-  function nativeSelection(host: NonNullable<typeof options.clipboard>, intoTable = false) {
-    const doc = requireDocument(), range = requireSelection();
-    const paragraph = doc.content.get(range.start.paragraphId);
-    if (selectedCells || intoTable && paragraph && doc.content.within(paragraph).closest("table").first()) {
-      const { table, row, cell } = selectedTable();
-      return host.copySelection(doc, { tableId: table.id, rowIndex: selectedCells?.rowIndex ?? table.rows.indexOf(row),
-        columnIndex: selectedCells?.columnIndex ?? cell.columnIndex, rowCount: selectedCells?.rowCount ?? 1,
-        columnCount: selectedCells?.columnCount ?? 1 });
-    }
-    return host.copySelection(doc, range);
+  function clipboardTarget(intoTable = false) {
+    if (selectedCells) return selectedCells;
+    const range = requireSelection();
+    if (!intoTable) return range;
+    const { content } = requireDocument(), paragraph = content.get(range.start.paragraphId);
+    if (!paragraph || !content.within(paragraph).closest("table").first()) return range;
+    const { table, row, cell } = selectedTable();
+    return { tableId: table.id, rowIndex: table.rows.indexOf(row), columnIndex: cell.columnIndex, rowCount: 1, columnCount: 1 };
   }
-  function withReference(kind: string, content: ReturnType<typeof writeClipboard>) {
-    const host = options.clipboard;
-    if (!host || kind !== "copy" || selectedDrawing || selectedImage) return content;
-    const source = host.source();
-    if (!source) return content;
-    const reference = encodeURIComponent(JSON.stringify({ ...source, ...nativeSelection(host) }));
-    return { ...content, html: '<div data-onodocs-reference="' + reference + '">' + content.html + '</div>' };
+  async function pasteFragment(fragment: NativeClipboard["fragment"]) {
+    const destination = clipboardTarget(fragment.nodes.length === 1 && fragment.nodes[0]!.kind === "table");
+    const edit = fragmentEdit(requireDocument(), destination, fragment);
+    const last = edit.kind === "batch" ? edit.commands.at(-1)! : edit;
+    const change = await apply(edit);
+    if (last.kind === "pasteTable" || last.kind === "table" && last.action === "pasteCells") {
+      const target = last.kind === "table" ? last : undefined;
+      const tableId = target?.tableId ?? change?.tables[0]?.id;
+      if (tableId) result.selectCells({ tableId, rowIndex: target?.rowIndex ?? 0, columnIndex: target?.columnIndex ?? 0,
+        rowCount: last.content.rows, columnCount: last.content.columns });
+    } else if ("tableId" in destination) result.selectCells(destination);
   }
   async function pasteReference(host: NonNullable<typeof options.clipboard>, value: string) {
     const reference: CopyReference = JSON.parse(decodeURIComponent(value));
     const sdk = await import("@onodocs/sdk/collaboration");
-    const doc = requireDocument(), target = nativeSelection(host, "cells" in reference);
+    const doc = requireDocument(), target = host.copySelection(doc, clipboardTarget("cells" in reference));
     const action = new sdk.JournalTransaction(doc, selection, options.journalAllocation?.());
     const end = requireSelection().end;
     const suffix = "range" in target ? doc.content.get(end.paragraphId)!.text.length - end.offset : 0;
@@ -1307,6 +1315,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
   async function pasteContent(clipboard: { html: string; text: string; image?: Blob }): Promise<void> {
     const token = options.clipboard && /data-onodocs-reference="([^"]*)"/.exec(clipboard.html);
     if (token && options.clipboard) return pasteReference(options.clipboard, token[1]!);
+    if (localClipboard && clipboard.html.includes(`data-onodocs-fragment="${localClipboard.key}"`)) return pasteFragment(localClipboard.fragment);
     const paragraph = requireDocument().content.get(requireSelection().start.paragraphId), inTable = paragraph && requireDocument().content.within(paragraph).closest("table").first();
     const grid = readClipboardCells(clipboard.html, clipboard.text);
     if (grid) {
@@ -1334,8 +1343,8 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     } else if (clipboard.text) await replace(clipboard.text);
   }
   async function replaceSelectedCells(paragraphs: Extract<DocumentEdit, { kind: "paste" }>["paragraphs"], fill = false): Promise<void> {
-    const range = selectedCells!, { table, cells } = selectedTable();
-    const visible = new Set(table.rows.flatMap((row, index) => row.cells.filter(cell => !cell.mergedRange || cell.mergedRange.rowIndex === index).map(cell => cell.id)));
+    const range = selectedCells!, { table, rows, cells } = selectedTable();
+    const visible = new Set(rows.flatMap((row, index) => row.cells.filter(cell => !cell.mergedRange || cell.mergedRange.rowIndex === range.rowIndex + index).map(cell => cell.id)));
     let first = true;
     await apply({ kind: "table", action: "replaceCells", tableId: table.id, cells: cells.map(cell => {
       const content = visible.has(cell.id) && (first || fill) ? paragraphs : [];
@@ -1344,49 +1353,67 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     }) });
     selectedCells = range; outlineSelection(); updateToolbar();
   }
-  function clipboardContent(images: ReadonlyMap<string, string> = new Map(), charts: ReadonlyMap<string, string> = new Map()): ReturnType<typeof writeClipboard> {
-    if (selectedImage) {
-      const picture = requireDocument().content.get(selectedImage);
-      if (picture?.kind !== "image" || !images.has(picture.id)) throw new Error("Select a picture to copy.");
-      return { text: picture.description ?? "", html: createClipboardImage(picture, images.get(picture.id)!).outerHTML };
+  function prepareClipboard(kind: "copy" | "cut"): ClipboardCopy {
+    const document = requireDocument(), query = document.snapshot(), drawingId = selectedImage ?? selectedDrawing;
+    const target = clipboardTarget();
+    let content: ClipboardCopy;
+    if (drawingId) {
+      const object = query.get(drawingId);
+      if (object?.kind !== "image" && object?.kind !== "drawing") throw new RangeError("Select a picture or drawing to copy.");
+      const element = clipboardObject(object, document);
+      content = { text: object.kind === "image" ? object.description ?? "" : element.textContent ?? "", html: element.outerHTML };
+    } else if ("tableId" in target) {
+      content = writeClipboardCells(query, selectedTable().table, target, document);
+    } else {
+      if (collapsed(target)) throw new RangeError("Select text or table cells to copy.");
+      content = writeClipboard(query, target, document);
     }
-    if (selectedDrawing) {
-      const chart = requireDocument().content.get(selectedDrawing);
-      if (chart?.kind !== "drawing" || !charts.has(chart.id)) throw new Error("Select a native chart to copy.");
-      const html = createClipboardChart(chart, charts.get(chart.id)!);
-      return { text: html.textContent ?? "", html: html.outerHTML };
+    const host = options.clipboard, source = !drawingId && kind === "copy" && host?.source();
+    if (source && host) {
+      const reference = encodeURIComponent(JSON.stringify({ ...source, ...host.copySelection(document, target) }));
+      return { ...content, html: `<div data-onodocs-reference="${reference}">${content.html}</div>` };
     }
-    if (selectedCells) { const { table } = selectedTable(); return writeClipboardCells(requireDocument().content, table, selectedCells, images, charts); }
-    const range = requireSelection();
-    if (collapsed(range)) throw new Error("Select text or table cells to copy.");
-    return writeClipboard(requireDocument().content, range, undefined, images, charts);
+    let fragment: NativeClipboard["fragment"];
+    try { fragment = copyFragment(document, drawingId ? { drawingId } : target); }
+    catch (error) {
+      if (error instanceof RangeError && !drawingId && kind === "copy") return content;
+      throw error;
+    }
+    const key = crypto.randomUUID();
+    return { ...content, native: { key, fragment }, html: `<div data-onodocs-fragment="${key}">${content.html}</div>` };
   }
-  async function prepareClipboard(): Promise<ReturnType<typeof writeClipboard>> {
-    const doc = requireDocument(), snapshot = doc.snapshot(), images = new Map<string, string>(), charts = new Map<string, string>();
-    const paragraphs = doc.content.paragraphs().all(), indices = new Map(paragraphs.map((paragraph, index) => [paragraph.id, index]));
-    const range = selectedCells ? undefined : requireSelection();
-    const candidates = selectedImage || selectedDrawing ? [doc.content.get((selectedImage ?? selectedDrawing)!)!] : selectedCells ? selectedTable().table.rows.slice(selectedCells.rowIndex, selectedCells.rowIndex + selectedCells.rowCount).flatMap(row => row.cells.filter(cell => cell.columnIndex >= selectedCells!.columnIndex && cell.columnIndex < selectedCells!.columnIndex + selectedCells!.columnCount).flatMap(cell => doc.content.within(cell).descendants().all())) : doc.content.descendants().all().filter(element => {
-      if (element.kind !== "image" && element.kind !== "drawing") return false;
-      let paragraph = element.parent; while (paragraph && paragraph.kind !== "paragraph") paragraph = paragraph.parent;
-      const start = indices.get(range!.start.paragraphId)!, end = indices.get(range!.end.paragraphId)!, index = indices.get(paragraph?.id ?? "")!;
-      const offset = element.position?.offset;
-      if (offset === undefined) return false;
-      return index >= start && index <= end && (index !== start || offset >= range!.start.offset) && (index !== end || offset < range!.end.offset || offset === range!.end.offset && offset === paragraph?.text.length);
+  function publishedCopy(content: ClipboardCopy) {
+    localClipboard = content.native;
+    clipboardKey = localClipboard?.key;
+  }
+  function cutAction() {
+    const snapshot = requireDocument().snapshot(), range = selection, cells = selectedCells, drawing = selectedDrawing, image = selectedImage;
+    return async () => {
+      if (mode !== "edit" || snapshot !== requireDocument().snapshot() || range !== selection || cells !== selectedCells || drawing !== selectedDrawing || image !== selectedImage)
+        throw new Error("The selection changed. The copied content was not removed.");
+      await remove(false);
+    };
+  }
+  function writeSystemClipboard(kind: "copy" | "cut") {
+    if (!navigator.clipboard || typeof ClipboardItem === "undefined") throw new Error("Clipboard access was unavailable.");
+    let cut: ReturnType<typeof cutAction> | undefined;
+    const content = enqueue(async () => {
+      if (kind === "cut" && mode === "edit") cut = cutAction();
+      return prepareClipboard(kind);
     });
-    for (const element of candidates) {
-      if (element.kind !== "image" && element.kind !== "drawing" || images.has(element.id) || charts.has(element.id)) continue;
-      if (element.kind === "drawing" && !element.chart) throw new Error("Copying this drawing is not supported yet.");
-      if (element.kind === "drawing") {
-        charts.set(element.id, JSON.stringify(await doc.chartContent(element.id)));
-        continue;
-      }
-      const data = await doc.imageData(element.id), { mediaType } = data;
-      if (!["image/png", "image/jpeg"].includes(mediaType)) throw new Error("Copying this image format is not supported yet. Use a PNG or JPEG image.");
-      let binary = ""; for (let offset = 0; offset < data.bytes.length; offset += 8192) binary += String.fromCharCode(...data.bytes.subarray(offset, offset + 8192));
-      images.set(element.id, `data:${mediaType};base64,${btoa(binary)}`);
-    }
-    if (doc !== requireDocument() || doc.snapshot() !== snapshot) throw new Error("The document changed. Select the content and copy again.");
-    return clipboardContent(images, charts);
+    const blob = (type: string, field: "text" | "html") => content.then(value => new Blob([value[field]], { type }));
+    const written = navigator.clipboard.write([new ClipboardItem({ "text/plain": blob("text/plain", "text"), "text/html": blob("text/html", "html") })]);
+    const copying = clipboardWrite = Promise.all([content, written]).then(([value]) => value);
+    void copying.catch(() => {});
+    return enqueue(async () => {
+      try {
+        const result = await copying;
+        if (disposed) return;
+        publishedCopy(result);
+        if (cut) await cut();
+        else report(selectedImage ? "Copied picture." : selectedDrawing ? "Copied drawing." : selectedCells ? "Copied table cells." : "Copied formatted text.");
+      } finally { if (clipboardWrite === copying) clipboardWrite = undefined; }
+    });
   }
   input.addEventListener("paste", e => {
     e.preventDefault();
@@ -1401,25 +1428,14 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
   for (const kind of ["copy", "cut"] as const) input.addEventListener(kind, e => {
     if (!e.clipboardData || !pending && !selectedImage && !selectedDrawing && !selectedCells && (!selection || collapsed(selection))) return;
     e.preventDefault();
-    if (pending || selectedDrawing || requireDocument().content.images().first() || requireDocument().content.descendants().all().some(element => element.kind === "drawing")) {
-      event(async () => {
-        const content = enqueue(async () => {
-          return withReference(kind, await prepareClipboard());
-        });
-        const written = navigator.clipboard.write([new ClipboardItem({ "text/plain": content.then(value => new Blob([value.text], { type: "text/plain" })), "text/html": content.then(value => new Blob([value.html], { type: "text/html" })) })]);
-        const copying = clipboardWrite = Promise.all([content, written]).then(([value]) => value);
-        void copying.catch(() => {});
-        await enqueue(async () => {
-          try { await copying; if (kind === "cut" && mode === "edit") await remove(false); }
-          finally { if (clipboardWrite === copying) clipboardWrite = undefined; }
-        });
-      });
-      return;
-    }
-    let content: ReturnType<typeof writeClipboard>;
-    try { content = withReference(kind, clipboardContent()); } catch (error) { report(error instanceof Error ? error.message : String(error)); return; }
-    e.clipboardData.setData("text/plain", content.text); e.clipboardData.setData("text/html", content.html);
-    if (kind === "cut" && mode === "edit") event(() => enqueue(() => remove(false)));
+    if (pending) { event(() => writeSystemClipboard(kind)); return; }
+    try {
+      const content = prepareClipboard(kind);
+      e.clipboardData.setData("text/plain", content.text);
+      e.clipboardData.setData("text/html", content.html);
+      publishedCopy(content);
+    } catch (error) { report(error instanceof Error ? error.message : String(error), true); return; }
+    if (kind === "cut" && mode === "edit") event(() => enqueue(cutAction()));
   });
   let compositionSelection: DocumentSelection | undefined;
   input.addEventListener("compositionstart", () => { if (mode !== "edit") return; selectInput(); composing = true; compositionSelection = selection; if (pending) event(() => enqueue(async () => { compositionSelection = selection; })); input.classList.add("composing"); });
@@ -1533,12 +1549,13 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     }
     if (value && painter) await paintFormatting();
   });
-  for (const kind of ["copy", "cut"] as const) button(kind, kind === "copy" ? "Copy" : "Cut", () => enqueue(async () => {
-    const content = withReference(kind, await prepareClipboard());
-    try { await navigator.clipboard.write([new ClipboardItem({ "text/plain": new Blob([content.text], { type: "text/plain" }), "text/html": new Blob([content.html], { type: "text/html" }) })]); }
-    catch { throw new Error(`Clipboard access was unavailable. Select the text and use ${kind === "copy" ? "Ctrl+C or ⌘C" : "Ctrl+X or ⌘X"}.`); }
-    if (kind === "cut") await remove(false); else report(selectedImage ? "Copied picture." : selectedDrawing ? "Copied chart." : selectedCells ? "Copied table cells." : "Copied formatted text.");
-  }));
+  for (const kind of ["copy", "cut"] as const) button(kind, kind === "copy" ? "Copy" : "Cut", async () => {
+    try { await writeSystemClipboard(kind); }
+    catch (error) {
+      if (navigator.clipboard && typeof ClipboardItem !== "undefined" && !(error instanceof DOMException && error.name === "NotAllowedError")) throw error;
+      throw new Error(`Clipboard access was unavailable. Select the text and use ${kind === "copy" ? "Ctrl+C or ⌘C" : "Ctrl+X or ⌘X"}.`);
+    }
+  });
   for (const plain of [false, true]) button(plain ? "pasteText" : "paste", plain ? "Paste text only" : "Paste", () => enqueue(async () => {
     let html = "", text = "", image: Blob | undefined;
     try {
@@ -1618,23 +1635,25 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     if (key !== false) {
       const stored = localStorage.getItem(key);
       if (stored) {
-        const value: unknown = JSON.parse(stored);
-        if (!Array.isArray(value) || !value.every(item => item && ["id", "name", "category", "text", "html"].every(property => typeof item[property] === "string"))) throw new Error("The saved Quick Parts library is unreadable.");
+        const value: unknown = JSON.parse(stored, fragmentJSON.reviver);
+        if (!Array.isArray(value) || !value.every(item => item && Array.isArray(item.fragment?.nodes) && ["id", "name", "category", "text"].every(property => typeof item[property] === "string"))) throw new Error("The saved Quick Parts library is unreadable.");
         quickParts = value as QuickPart[];
       } else quickParts = [];
     }
     const snapshot = requireDocument().snapshot();
-    showQuickParts(root, quickParts, parts => { if (key !== false) localStorage.setItem(key, JSON.stringify(parts)); quickParts = parts; }, () => enqueue(async () => {
+    showQuickParts(root, quickParts, parts => { if (key !== false) localStorage.setItem(key, JSON.stringify(parts, fragmentJSON.replacer)); quickParts = parts; }, () => enqueue(async () => {
       if (requireDocument().snapshot() !== snapshot) throw new Error("The document changed. Close Quick Parts and select the content again.");
-      const content = await prepareClipboard();
-      if (!selectedCells && !selectedImage && !selectedDrawing) {
-        const range = requireSelection(), all = paragraphs(), first = all.findIndex(p => p.id === range.start.paragraphId), last = all.findIndex(p => p.id === range.end.paragraphId);
-        const selected = all.slice(first, last + 1);
-        if (selected.some(paragraph => requireDocument().content.within(paragraph).descendants().all().some(element => element.kind === "drawing" && !element.chart))) throw new Error("Quick Parts supports text, tables, pictures and charts. Shapes cannot be saved yet.");
-        if (selected.length > 1 && new Set(selected.map(paragraph => requireDocument().content.within(paragraph).closest("cell").first()?.id)).size > 1) throw new Error("Select table cells to save a table as a Quick Part.");
+      const drawingId = selectedImage ?? selectedDrawing;
+      const fragment = copyFragment(requireDocument(), drawingId ? { drawingId } : clipboardTarget());
+      function preview(nodes: typeof fragment.nodes): string {
+        return nodes.map(node => node.children ? preview(node.children) :
+          node.runs?.map(run => run.text || run.visual?.description || "").join("")).join("\n");
       }
-      return content;
-    }), part => enqueue(async () => { if (requireDocument().snapshot() !== snapshot) throw new Error("The document changed. Close Quick Parts and choose an insertion point again."); await pasteContent(part); }), lifetime.signal);
+      return { fragment, text: preview(fragment.nodes) };
+    }), part => enqueue(async () => {
+      if (requireDocument().snapshot() !== snapshot) throw new Error("The document changed. Close Quick Parts and choose an insertion point again.");
+      await pasteFragment(part.fragment);
+    }), lifetime.signal);
     const help = root.querySelector(".quick-parts-form .design-help"); if (help) help.textContent += key === false ? " Saved parts last for this editor session." : " Saved parts are stored in this browser on this device for this website.";
   });
   for (const [kind, label] of [["form", "Form designer"], ["template", "Template designer"]] as const) button(`designer:${kind}`, label, async () => { setMobileTools(false); await openDesigner({ kind, root, document: options.document, signal: lifetime.signal,
@@ -3631,7 +3650,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       if (formPanel) await formPanel.flush();
       return (await enqueue(async () => ({ result: requireDocument().pdf({ onFieldStatus: fieldNotice }) }))).result;
     },
-    dispose() { if (disposed) return; disposed = true; cancelAnimationFrame(textFrame); opening?.abort(); outlineView?.dispose(); comparison?.dispose(); selectionPane?.dispose(); lifetime.abort(); toolbarSize.disconnect(); editorSize.disconnect(); continuousSize.disconnect(); clearTimeout(reflowTimer); canvas?.dispose(); doc?.dispose(); clearHistory(undo); clearHistory(redo); host.remove(); },
+    dispose() { if (disposed) return; disposed = true; if (localClipboard?.key === clipboardKey) localClipboard = undefined; cancelAnimationFrame(textFrame); opening?.abort(); outlineView?.dispose(); comparison?.dispose(); selectionPane?.dispose(); lifetime.abort(); toolbarSize.disconnect(); editorSize.disconnect(); continuousSize.disconnect(); clearTimeout(reflowTimer); canvas?.dispose(); doc?.dispose(); clearHistory(undo); clearHistory(redo); host.remove(); },
   };
   if (options.review) {
     const { history, identity } = options.review, { signal } = lifetime;

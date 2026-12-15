@@ -1,5 +1,5 @@
 import { textHighlightColors } from "@onodocs/sdk";
-import type { DocumentEdit, DocumentImage, DocumentQuery, DocumentSelection, DocumentTable, DocumentParagraph, TextFormatting, TableContent, TableBorder, CellProperties, PropertyPatch } from "@onodocs/sdk";
+import type { DocumentEdit, DocumentDrawing, DocumentImage, DocumentQuery, DocumentSelection, DocumentTable, DocumentParagraph, TextFormatting, TableContent, TableBorder, CellProperties, PropertyPatch } from "@onodocs/sdk";
 
 type Paragraph = Extract<DocumentEdit, { kind: "paste" }>["paragraphs"][number];
 type Run = Paragraph["runs"][number];
@@ -113,30 +113,51 @@ function clipboardLink(element: HTMLElement, link: import("@onodocs/sdk").Docume
   const anchor = document.createElement("a"); anchor.href = target; if (link?.kind === "bookmark") anchor.dataset.onodocsBookmark = link.target; anchor.append(element); return anchor;
 }
 
-export function createClipboardImage(picture: DocumentImage, src: string): HTMLElement {
+function createClipboardImage(picture: DocumentImage, src: string): HTMLElement {
   const img = document.createElement("img"); img.src = src; img.alt = picture.description ?? ""; img.style.width = `${picture.width}pt`; img.style.height = `${picture.height}pt`;
   const hyperlinks = picture.hyperlinks === undefined ? undefined : Object.fromEntries(Object.entries(picture.hyperlinks).map(([trigger, link]) => [trigger, { target: (link.kind === "bookmark" ? "#" : "") + link.target, tooltip: link.kind === "external" ? link.tooltip : undefined }]));
   img.dataset.onodocsImage = JSON.stringify({ hyperlinks, shadow: picture.shadow, width: picture.width, height: picture.height, rotation: picture.rotation, flipHorizontal: picture.flipHorizontal, flipVertical: picture.flipVertical, crop: picture.crop, layout: picture.layout });
   return clipboardLink(img, picture.parent?.kind === "run" ? picture.parent.link : undefined);
 }
 
-export function createClipboardChart(chart: import("@onodocs/sdk").DocumentDrawing, data: string): HTMLElement {
-  const span = document.createElement("span"); span.dataset.onodocsChart = data; span.textContent = chart.description || chart.chart?.title || "Chart";
-  return clipboardLink(span, chart.parent?.kind === "run" ? chart.parent.link : undefined);
+interface ClipboardMedia {
+  imageData(id: string): { bytes: Uint8Array; mediaType: string };
+  chartContent(id: string): Run["chart"];
 }
 
-export function writeClipboard(query: DocumentQuery<"document">, selection: DocumentSelection, paragraphs?: readonly DocumentParagraph[], images: ReadonlyMap<string, string> = new Map(), charts: ReadonlyMap<string, string> = new Map()): { text: string; html: string } {
-  const start = selection.start.paragraphId === selection.end.paragraphId ? query.get(selection.start.paragraphId) : undefined;
-  const all = paragraphs ?? (start?.kind === "paragraph" ? [start] : query.paragraphs().all()), first = all.findIndex(p => p.id === selection.start.paragraphId), last = all.findIndex(p => p.id === selection.end.paragraphId);
+export function clipboardObject(object: DocumentImage | DocumentDrawing, media: ClipboardMedia): HTMLElement {
+  const span = document.createElement("span");
+  if (object.kind === "image") {
+    const { bytes, mediaType } = media.imageData(object.id);
+    if (mediaType === "image/png" || mediaType === "image/jpeg") {
+      let binary = "";
+      for (let offset = 0; offset < bytes.length; offset += 8192) binary += String.fromCharCode(...bytes.subarray(offset, offset + 8192));
+      return createClipboardImage(object, `data:${mediaType};base64,${btoa(binary)}`);
+    }
+    span.textContent = object.description || "Picture";
+  } else {
+    if (object.chart) span.dataset.onodocsChart = JSON.stringify(media.chartContent(object.id));
+    span.textContent = object.description || object.chart?.title || object.textPath?.text ||
+      (object.group ? "Drawing group" : object.chart ? "Chart" : "Shape");
+  }
+  return clipboardLink(span, object.parent?.kind === "run" ? object.parent.link : undefined);
+}
+
+function selectedParagraphs(query: DocumentQuery<"document">, selection: DocumentSelection) {
+  const start = query.paragraphContext(selection.start.paragraphId), end = query.paragraphContext(selection.end.paragraphId);
+  if (!start || !end || start.storyId !== end.storyId || end.ordinal < start.ordinal) throw new RangeError("Select text within one story.");
+  return query.paragraphs(start.ordinal, end.ordinal + 1).all();
+}
+
+export function writeClipboard(query: DocumentQuery<"document">, selection: DocumentSelection, media: ClipboardMedia, all = selectedParagraphs(query, selection)): { text: string; html: string } {
+  const last = all.length - 1;
   const container = document.createElement("div"), text: string[] = [];
   const lists: { element: HTMLElement; group: string; kind: string }[] = [];
-  const nextSibling = new Map<string, import("@onodocs/sdk").DocumentElement>();
-  for (const parent of new Set(all.filter(paragraph => paragraph.dropCap).map(paragraph => paragraph.parent))) if (parent) for (let index = 1; index < parent.children.length; index++) nextSibling.set(parent.children[index - 1]!.id, parent.children[index]!);
   let initial: HTMLElement | undefined, initialText = "", initialDropCap: DocumentParagraph["dropCap"];
   const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-  for (let index = first; index <= last; index++) {
+  for (let index = 0; index <= last; index++) {
     const paragraph = all[index]!;
-    const from = index === first ? selection.start.offset : 0, to = index === last ? selection.end.offset : paragraph.text.length;
+    const from = index === 0 ? selection.start.offset : 0, to = index === last ? selection.end.offset : paragraph.text.length;
     const selectedText = paragraph.text.slice(from, to);
     if (initial) text[text.length - 1] += selectedText; else text.push(selectedText);
     const list = paragraph.list && ["bullet", "decimal"].includes(paragraph.list.kind) ? paragraph.list : undefined;
@@ -170,22 +191,14 @@ export function writeClipboard(query: DocumentQuery<"document">, selection: Docu
       };
       let cursor = Math.max(0, from - offset);
       const end = Math.min(run.text.length, to - offset);
-      for (const object of query.within(run).descendants()) {
+      for (const object of run.children) {
         if (object.kind !== "image" && object.kind !== "drawing") continue;
         const position = object.position;
         if (!position) throw new Error("This object has no editable text position.");
         if (position.offset < from || position.offset > to || position.offset === to && to !== paragraph.text.length) continue;
         const at = position.offset - offset;
         appendText(cursor, Math.min(end, at)); cursor = at;
-        if (object.kind === "image") {
-          const src = images.get(object.id);
-          if (!src) throw new Error("This image cannot be copied with the selected content.");
-          p.append(createClipboardImage(object, src));
-        } else {
-          const data = charts.get(object.id);
-          if (!data) throw new Error("Copying this drawing is not supported yet.");
-          p.append(createClipboardChart(object, data));
-        }
+        p.append(clipboardObject(object, media));
       }
       if (cursor < end || run.equation && !run.text.length && offset >= from && (offset < to || offset === to && to === paragraph.text.length)) appendText(cursor, end);
       offset = limit;
@@ -193,7 +206,7 @@ export function writeClipboard(query: DocumentQuery<"document">, selection: Docu
     }
     if (initial) p.prepend(...initial.childNodes);
     const next = all[index + 1];
-    if (paragraph.dropCap && index < last && next && nextSibling.get(paragraph.id) === next && paragraph.sectionIndex === next.sectionIndex) {
+    if (paragraph.dropCap && index < last && next && paragraph.parent === next.parent && paragraph.sectionIndex === next.sectionIndex) {
       if (!initial) initialDropCap = from === 0 && to === paragraph.text.length ? paragraph.dropCap : undefined;
       initialText += selectedText; initial = p; continue;
     }
@@ -275,12 +288,15 @@ export function readClipboardCells(html: string, text: string): ClipboardCells |
   return { rows: rows.length, columns, cells: rows.flatMap((row, rowIndex) => row.map((text, column) => ({ row: rowIndex, column, rowSpan: 1, columnSpan: 1, blocks: [{ runs: [{ text }] }] }))) };
 }
 
-export function writeClipboardCells(query: DocumentQuery<"document">, table: DocumentTable, range: Readonly<{ rowIndex: number; columnIndex: number; rowCount: number; columnCount: number }>, images: ReadonlyMap<string, string> = new Map(), charts: ReadonlyMap<string, string> = new Map()): { text: string; html: string } {
+export function writeClipboardCells(query: DocumentQuery<"document">, table: DocumentTable, range: Readonly<{ rowIndex: number; columnIndex: number; rowCount: number; columnCount: number }>, media: ClipboardMedia): { text: string; html: string } {
   const output = document.createElement("table"), text = Array.from({ length: range.rowCount }, () => Array<string>(range.columnCount).fill(""));
   const { styleId, look, columnWidths, ...tableProperties } = table.properties.effective;
   output.dataset.onodocsTable = JSON.stringify({ ...tableProperties, ...(columnWidths ? { columnWidths: columnWidths.slice(range.columnIndex, range.columnIndex + range.columnCount) } : {}) });
   output.style.borderCollapse = "collapse";
-  const cellsByPosition = new Map(table.rows.flatMap((row, rowIndex) => row.cells.map(cell => [`${rowIndex}:${cell.columnIndex}`, cell] as const)));
+  const cellsByPosition = new Map<string, DocumentTable["rows"][number]["cells"][number]>();
+  for (let i = range.rowIndex; i < range.rowIndex + range.rowCount; i++) for (const cell of table.rows[i]!.cells) {
+    if (cell.mergedRange && cell.mergedRange.rowIndex !== i) cellsByPosition.set(`${i}:${cell.columnIndex}`, cell);
+  }
   for (let rowIndex = range.rowIndex; rowIndex < range.rowIndex + range.rowCount; rowIndex++) {
     const row = output.insertRow();
     for (const cell of table.rows[rowIndex]!.cells) {
@@ -293,21 +309,21 @@ export function writeClipboardCells(query: DocumentQuery<"document">, table: Doc
       const parts: string[] = [], values: string[] = []; let paragraphs: DocumentParagraph[] = [];
       for (const block of [...cell.children, undefined]) {
         if (block?.kind === "paragraph") {
-          if (query.within(block).descendants().all().some(item => item.kind !== "run" && item.kind !== "image" && !(item.kind === "drawing" && item.chart))) throw new Error("Cell copying supports text, links and nested tables. Select cells without controls, annotations or embedded objects.");
+          if (query.within(block).descendants().all().some(item => item.kind !== "run" && item.kind !== "image" && item.kind !== "drawing")) throw new Error("Cell copying supports text, links and nested tables. Select cells without controls, annotations or embedded objects.");
           paragraphs.push(block); continue;
         }
         if (paragraphs.length) {
-          const written = writeClipboard(query, { start: paragraphs[0]!.selection.start, end: paragraphs.at(-1)!.selection.end }, paragraphs, images, charts);
+          const written = writeClipboard(query, { start: paragraphs[0]!.selection.start, end: paragraphs.at(-1)!.selection.end }, media, paragraphs);
           parts.push(written.html); values.push(written.text); paragraphs = [];
         }
         if (block?.kind === "table") {
-          const written = writeClipboardCells(query, block, { rowIndex: 0, columnIndex: 0, rowCount: block.rows.length, columnCount: block.rows.reduce((count, row) => row.cells.reduce((count, cell) => Math.max(count, cell.columnIndex + cell.columnSpan), count), 0) }, images, charts);
+          const written = writeClipboardCells(query, block, { rowIndex: 0, columnIndex: 0, rowCount: block.rows.length, columnCount: block.rows.reduce((count, row) => row.cells.reduce((count, cell) => Math.max(count, cell.columnIndex + cell.columnSpan), count), 0) }, media);
           parts.push(written.html); values.push(written.text);
         } else if (block) throw new Error("Cell copying supports text, links and nested tables. Select cells without controls or embedded objects.");
       }
       const target = row.insertCell(); target.colSpan = cell.columnSpan; target.rowSpan = merged?.rowCount ?? 1;
       const { width, borders: directBorders, ...appearance } = cell.properties.effective;
-      const endRow = rowIndex + target.rowSpan, sourceRow = table.rows[rowIndex]!, bottom = cellsByPosition.get(`${endRow - 1}:${cell.columnIndex}`)?.properties.effective.borders;
+      const endRow = rowIndex + target.rowSpan, sourceRow = table.rows[rowIndex]!, bottom = target.rowSpan === 1 ? directBorders : cellsByPosition.get(`${endRow - 1}:${cell.columnIndex}`)?.properties.effective.borders;
       const fallback = tableProperties.borders;
       const absent: TableBorder = { style: "nil" };
       const properties = { textDirection: "lrTb", verticalAlignment: "top", noWrap: false, shading: "auto", ...appearance, borders: {
