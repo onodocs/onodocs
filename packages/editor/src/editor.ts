@@ -30,7 +30,7 @@ import { diagramContent, diagramGallery } from "./editor-diagrams.js";
 import { shapeCatalog, shapeGallery } from "./editor-shapes.js";
 import { documentStyleSets, documentSpacingSets, documentStyleCommands, documentThemes, documentFontSets, documentThemeCommands, themeColorLabels, coverPageDesigns, coverPageParagraphs, defaultDesignCommands, type DefaultDocumentDesign } from "./editor-design.js";
 import { showBookmarks } from "./editor-bookmarks.js";
-import { openDocument, requiresReviewReplacement, type BrowserDocument, type BrowserDocumentState, type BrowserInput, type BrowserOptions } from "@onodocs/sdk/browser";
+import { openDocument, type BrowserDocument, type BrowserDocumentState, type BrowserInput, type BrowserOptions } from "@onodocs/sdk/browser";
 import { createSelectionPane } from "./editor-selection.js";
 import { createOutline } from "./editor-outline.js";
 import { createNavigationPane } from "./editor-navigation.js";
@@ -905,20 +905,14 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       const review = options.review ? await requireDocument().readReview() : undefined;
       if (review?.tracking && command.kind !== "replace" && command.kind !== "format") throw new Error("Stop tracking before changing document structure.");
       if (review?.tracking && command.kind === "format") {
-        const range = requireSelection(), all = paragraphs(), index = all.findIndex(p => p.id === range.start.paragraphId), endIndex = all.findIndex(p => p.id === range.end.paragraphId);
-        change = await actions.review({ kind: "trackedFormat", selection: range, formatting: command.formatting, identity: options.review!.identity() });
-        selection = { start: { ...range.start, paragraphId: paragraphs()[index]!.id }, end: { ...range.end, paragraphId: paragraphs()[endIndex]!.id } };
-      } else if (review && command.kind === "replace" && requiresReviewReplacement(review, requireSelection(), command)) {
+        change = await actions.review({ kind: "trackedFormat", selection: requireSelection(), formatting: command.formatting, identity: options.review!.identity() });
+      } else if (review?.tracking && command.kind === "replace") {
         const range = requireSelection();
-        const single = range.start.paragraphId === range.end.paragraphId && !command.text.includes("\n") && !command.formatting;
-        const index = single ? 0 : paragraphs().findIndex(p => p.id === range.start.paragraphId);
-        change = await actions.review(review.tracking ? { kind: "trackedReplace", selection: range, text: command.text, identity: options.review!.identity() } : { kind: "replaceText", selection: range, text: command.text, paragraphBreaks: command.paragraphBreaks === true });
-        const lines = !review.tracking && command.paragraphBreaks === true ? command.text.split("\n") : [command.text], caret = { paragraphId: single && requireDocument().content.get(range.start.paragraphId) ? range.start.paragraphId : paragraphs()[single ? beforeQuery.paragraphContext(range.start.paragraphId)!.ordinal : index + lines.length - 1]!.id, offset: (lines.length === 1 ? range.start.offset : 0) + lines.at(-1)!.length }; selection = { start: caret, end: caret };
+        change = await actions.review({ kind: "trackedReplace", selection: range, text: command.text, identity: options.review!.identity() });
+        const caret = { paragraphId: range.start.paragraphId, offset: range.start.offset + command.text.replace(/\r\n?/g, "\n").length };
+        selection = { start: caret, end: caret };
         if (command.formatting && command.text.length) {
-          const inserted = { start: { paragraphId: paragraphs()[index]!.id, offset: range.start.offset }, end: caret };
-          if (review.tracking) change = await actions.review({ kind: "trackedFormat", selection: inserted, formatting: command.formatting, identity: options.review!.identity() });
-          else change = await actions.edit({ kind: "format", selection: inserted, formatting: command.formatting });
-          selection = { start: { ...caret, paragraphId: paragraphs()[index + lines.length - 1]!.id }, end: { ...caret, paragraphId: paragraphs()[index + lines.length - 1]!.id } };
+          change = await actions.review({ kind: "trackedFormat", selection: { start: range.start, end: caret }, formatting: command.formatting, identity: options.review!.identity() });
         }
       } else { const result = await actions.edit(edit!); selection = result.selection; change = result;
         const propertyOnly = (edit: EditorCommand): boolean => edit.kind === "bibliographyStyle" || edit.kind === "bibliographySource" || edit.kind === "page" || edit.kind === "watermark" || edit.kind === "theme" || edit.kind === "documentProperties" || edit.kind === "properties" || edit.kind === "paragraphStyle" || edit.kind === "batch" && edit.commands.every(propertyOnly);
@@ -3625,19 +3619,22 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     replaceAll(text, replacement, operation) { return enqueue(async () => {
       checkOperation(operation); editable(); if (!text) throw new TypeError("Search text must not be empty.");
       if (options.document?.interactive && !requireDocument().complete) throw new Error("Wait for the complete document before replacing all matches.");
-      const indexes = new Map(paragraphs().map((p, index) => [p.id, index]));
-      const matches = result.find(text).map(range => ({ range, index: indexes.get(range.start.paragraphId)! }));
+      const matches = result.find(text);
       if (!matches.length) return;
       const previous = await snapshot();
       const review = options.review ? await requireDocument().readReview() : undefined;
       const actions = await transaction();
-      try { for (const { range, index } of matches.reverse()) {
-        const paragraphId = paragraphs()[index]!.id, target = { start: { paragraphId, offset: range.start.offset }, end: { paragraphId, offset: range.end.offset } };
-        if (review && (review.tracking || review.comments.length || review.revisions.length)) {
-          await actions.review(review.tracking ? { kind: "trackedReplace", selection: target, text: replacement, identity: options.review!.identity() } : { kind: "replaceText", selection: target, text: replacement });
-          const caret = { paragraphId: paragraphs()[index]!.id, offset: range.start.offset + replacement.length }; selection = { start: caret, end: caret };
-        } else selection = (await actions.edit({ kind: "replace", selection: target, text: replacement, paragraphBreaks: false })).selection;
-      } operation?.signal?.throwIfAborted(); }
+      try {
+        for (const target of [...matches].reverse()) {
+          operation?.signal?.throwIfAborted();
+          if (review?.tracking) {
+            await actions.review({ kind: "trackedReplace", selection: target, text: replacement, identity: options.review!.identity() });
+            const caret = { paragraphId: target.start.paragraphId, offset: target.start.offset + replacement.replace(/\r\n?/g, "\n").length };
+            selection = { start: caret, end: caret };
+          } else selection = (await actions.edit({ kind: "replace", selection: target, text: replacement, paragraphBreaks: false })).selection;
+        }
+        operation?.signal?.throwIfAborted();
+      }
       catch (error) { await restoreSnapshot(previous, operation?.scroll); throw error; }
       actions.commit(previous); focus(operation?.scroll); changed({ ...(options.onTransaction && { operations: actions.operations }), replaceAll: { text, replacement } }); await reviewPanel?.refresh();
     }); },
