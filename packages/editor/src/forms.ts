@@ -18,7 +18,7 @@ export interface FormView {
   dispose(): void;
 }
 
-export async function openForm(options: FormOptions): Promise<FormView> {
+export async function openForm({ input, ...options }: FormOptions): Promise<FormView> {
   let application: ApplicationEditor;
   const documentForm = createForm({ get content() { return application.editor.document!.content; }, snapshot: () => application.editor.document!.snapshot(), async update(updates, change) { await application.editor.document!.update(updates, change); application.markChanged(); }, save: options => application.editor.document!.save(options) }, options.definition);
   const shell = document.createElement("section"), root = shell.attachShadow({ mode: "open" });
@@ -26,7 +26,7 @@ export async function openForm(options: FormOptions): Promise<FormView> {
   root.append(styles(), preview); options.container.append(shell);
   let panel: ReturnType<typeof createFormPanel> | undefined;
   const lifetime = new AbortController();
-  try { application = await openApplicationEditor({ ...options, container: preview, readOnly: true, toolbar: false, onEvent(event) { const status = panel?.status; if (status) { if (event.type === "change") status.textContent = "Unsaved changes."; if (event.type === "saving") status.textContent = "Saving draft..."; if (event.type === "saved") status.textContent = "Draft saved."; if (event.type === "error") status.textContent = String(event.error); } options.onEvent?.(event); } }); }
+  try { application = await openApplicationEditor({ input, ...options, container: preview, readOnly: true, toolbar: false, onEvent(event) { const status = panel?.status; if (status) { if (event.type === "change") status.textContent = "Unsaved changes."; if (event.type === "saving") status.textContent = "Saving draft..."; if (event.type === "saved") status.textContent = "Draft saved."; if (event.type === "error") status.textContent = String(event.error); } options.onEvent?.(event); } }); }
   catch (error) { shell.remove(); throw error; }
   let form: DocumentForm;
   try {

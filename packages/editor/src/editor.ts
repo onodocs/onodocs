@@ -3543,20 +3543,11 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       report("Opening document…");
       const interactive = options.document?.interactive;
       if (interactive) {
-        const steps = operation?.operations ?? [];
-        const checkpoint = (steps.length || operation?.identities) && steps.every((step): step is Extract<typeof step, { kind: "spliceText" }> =>
-          step.kind === "spliceText" && !step.reference && step.insert.length <= 1 &&
-          step.insert.every(run => Object.keys(run).every(key => key === "text" || key === "formatting" && !Object.keys(run.formatting ?? {}).length)))
-          ? { operations: steps, ...(operation?.identities && { identities: operation.identities }) } : undefined;
+        const checkpoint = operation?.operations?.length || operation?.identities
+          ? { operations: operation.operations ?? [], ...(operation.identities && { identities: operation.identities }) } : undefined;
         const activate = async (next: BrowserDocument) => {
           await enqueue(async () => {
             checkOperation(operation); signal.throwIfAborted();
-            if (!checkpoint && (operation?.identities || operation?.operations?.length)) {
-              const { loadJournalIdentities, replayJournal } = await import("@onodocs/sdk/collaboration");
-              if (operation.identities) loadJournalIdentities(next, operation.identities);
-              if (operation.operations?.length) await replayJournal(next, operation.operations);
-            }
-            signal.throwIfAborted();
             await present(next);
             filename = name; clearHistory(undo); clearHistory(redo); journal?.clear(); formatting = {}; focus(operation?.scroll);
           }, true, signal);
@@ -3565,7 +3556,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
         return prepare(bytes, signal, undefined, {
           ...interactive,
           ...(checkpoint && { checkpoint }),
-          progressive: !formDefinition && interactive.progressive !== false && (!steps.length || !!checkpoint),
+          progressive: !formDefinition && interactive.progressive !== false,
           async onReadOnly(next) { await activate(next); await interactive.onReadOnly?.(next); },
           async onEditable(next) { await activate(next); await interactive.onEditable?.(next); },
         }).then(async next => {
