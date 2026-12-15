@@ -1213,7 +1213,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       if (!entry) return;
       if (mode === "view" || mode !== "edit" && entry.mode !== mode) throw new Error("This history operation is unavailable in the current mode.");
       const document = requireDocument(), previous = await snapshot();
-      const result = await journal.apply(document, direction, selection, signal).catch(async error => {
+      const result = await journal.apply(document, direction, selection, signal, options.journalAllocation?.().version).catch(async error => {
         await restoreSnapshot(previous, scroll);
         throw error;
       });
@@ -3545,7 +3545,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       if (interactive) {
         const steps = operation?.operations ?? [];
         const checkpoint = (steps.length || operation?.identities) && steps.every((step): step is Extract<typeof step, { kind: "spliceText" }> =>
-          step.kind === "spliceText" && !step.reference && !step.revisions && step.insert.length <= 1 &&
+          step.kind === "spliceText" && !step.reference && step.insert.length <= 1 &&
           step.insert.every(run => Object.keys(run).every(key => key === "text" || key === "formatting" && !Object.keys(run.formatting ?? {}).length)))
           ? { operations: steps, ...(operation?.identities && { identities: operation.identities }) } : undefined;
         const activate = async (next: BrowserDocument) => {
