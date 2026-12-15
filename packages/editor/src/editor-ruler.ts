@@ -1,8 +1,8 @@
-import type { BrowserDocument } from "@onodocs/sdk/browser";
+import type { EditorDocument } from "./editor-model.js";
 import type { DocumentEdit, DocumentSelection, ParagraphPropertyPatch } from "@onodocs/sdk";
 import type { DocumentView } from "@onodocs/canvas";
 
-export function createRuler(parent: HTMLElement, current: () => BrowserDocument | undefined, view: () => DocumentView | undefined, signal: AbortSignal, editing: Readonly<{ selection: () => DocumentSelection | undefined; enabled: () => boolean; tabs: () => void; apply: (command: DocumentEdit, document: BrowserDocument, snapshot: ReturnType<BrowserDocument["snapshot"]>) => Promise<void> }>) {
+export function createRuler(parent: HTMLElement, current: () => EditorDocument | undefined, view: () => DocumentView | undefined, signal: AbortSignal, editing: Readonly<{ selection: () => DocumentSelection | undefined; enabled: () => boolean; tabs: () => void; apply: (command: DocumentEdit, document: EditorDocument, snapshot: ReturnType<EditorDocument["snapshot"]>) => Promise<void> }>) {
   const element = document.createElement("div"), scale = document.createElement("div"), units = document.createElement("select"), title = document.createElement("span");
   element.className = "page-ruler"; element.hidden = true; element.setAttribute("role", "group"); element.ariaLabel = "Page ruler";
   units.ariaLabel = "Ruler units"; for (const [value, label] of [["cm", "cm"], ["in", "in"], ["pt", "pt"]]) units.add(new Option(label, value));

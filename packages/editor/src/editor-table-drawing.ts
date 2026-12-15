@@ -1,8 +1,8 @@
-import type { BrowserDocument } from "@onodocs/sdk/browser";
+import type { EditorDocument } from "./editor-model.js";
 import type { DocumentEdit, DocumentTable } from "@onodocs/sdk";
 import type { DocumentAttachment, DocumentView } from "@onodocs/canvas";
 
-export function tableDrawing(document: BrowserDocument, view: DocumentView, table: DocumentTable, commit: (command: DocumentEdit, label: string) => void, report: (message: string) => void): DocumentAttachment[] {
+export function tableDrawing(document: EditorDocument, view: DocumentView, table: DocumentTable, commit: (command: DocumentEdit, label: string) => void, report: (message: string) => void): DocumentAttachment[] {
   const attachments: DocumentAttachment[] = [], rtl = table.properties.authored.rightToLeft;
   const heights = table.rows.map(row => { const fragments = document.geometry.fragments(row); return row.properties.authored.header ? (fragments[0]?.rectangle.height ?? 0) / 20 : fragments.reduce((sum, fragment) => sum + fragment.rectangle.height / 20, 0); });
   for (const [rowIndex, row] of table.rows.entries()) for (const cell of row.cells) {

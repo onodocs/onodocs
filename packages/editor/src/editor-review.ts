@@ -1,15 +1,31 @@
-import type { WordEditor } from "./editor.js";
-import type { DocumentReview, ReviewIdentity } from "@onodocs/sdk";
-import { compareDocuments, type DocumentDifference, type RevisionHistoryStore } from "@onodocs/sdk";
+import type { DocumentDifference, DocumentReview, DocumentReviewCommand, DocumentSelection, DocumentVersion, ReviewFilter, ReviewIdentity } from "@onodocs/sdk";
+import type { EditorDocument, EditorMode } from "./editor-model.js";
 
-export interface EditorReviewOptions {
+interface ReviewActions {
+  readonly document: EditorDocument | undefined;
+  readonly element: HTMLElement;
+  readonly mode: EditorMode;
+  readonly selection: DocumentSelection | undefined;
+  readonly reviewDisplay: "accepted" | "markup" | "original";
+  readonly reviewFilter: ReviewFilter;
+  setReviewDisplay(display: ReviewActions["reviewDisplay"], comments?: boolean, filter?: ReviewFilter): Promise<void>;
+  select(selection: DocumentSelection): void;
+  review(command: DocumentReviewCommand): Promise<unknown>;
+  compare(source: File | string): Promise<readonly DocumentDifference[]>;
+}
+
+interface ReviewOptions {
   readonly identity: () => ReviewIdentity;
-  readonly history?: RevisionHistoryStore;
+  readonly history?: {
+    list(): Promise<readonly DocumentVersion[]>;
+    saveVersion(label: string): Promise<void>;
+    restoreVersion(id: string): Promise<void>;
+  };
 }
 
 type ReviewPanelTab = "comments" | "changes" | "compare" | "history";
 
-export function createReviewPanel(root: ShadowRoot, editor: WordEditor, options: EditorReviewOptions, signal: AbortSignal, onStateChange?: () => void) {
+export function createReviewPanel(root: ShadowRoot, editor: ReviewActions, options: ReviewOptions, signal: AbortSignal, onStateChange?: () => void) {
   const panel = document.createElement("aside"), header = document.createElement("header"), heading = document.createElement("h2"), tabs = document.createElement("div"), content = document.createElement("div"), status = document.createElement("p");
   panel.className = "review-panel"; panel.setAttribute("aria-label", "Document review"); panel.setAttribute("part", "review"); panel.hidden = true;
   heading.textContent = "Review"; tabs.className = "review-tabs"; tabs.setAttribute("role", "tablist"); tabs.setAttribute("aria-label", "Review details");
@@ -142,7 +158,7 @@ export function createReviewPanel(root: ShadowRoot, editor: WordEditor, options:
     } else if (activeTab === "compare") {
       text(content, "Compare documents", "h3"); text(content, "Choose an earlier Word document to see what changed in the current document.", "p").className = "review-summary";
       const label = document.createElement("label"), file = document.createElement("input"); text(label, "Earlier document", "span"); file.type = "file"; file.accept = ".docx"; file.setAttribute("aria-label", "Compare Word document"); label.append(file); content.append(label);
-      file.addEventListener("change", () => run(async () => { const selected = file.files?.[0]; if (selected) await compare(new Uint8Array(await selected.arrayBuffer()), selected.name); }), { signal });
+      file.addEventListener("change", () => run(async () => { const selected = file.files?.[0]; if (selected) await compare(selected, selected.name); }), { signal });
       if (comparison) {
         text(content, comparison.name, "p"); text(content, `Comparison (${comparison.differences.length})`, "h3");
         if (!comparison.differences.length) text(content, "No text or formatting differences.").className = "review-empty";
@@ -150,12 +166,12 @@ export function createReviewPanel(root: ShadowRoot, editor: WordEditor, options:
       }
     } else if (options.history) {
       text(content, "Version history", "h3"); text(content, "Save a named version before making changes. Compare or restore it later.", "p").className = "review-summary";
-      if (!readOnly) { const label = input(content, "Version label"); button(actions(content), "Save version", async () => { if (!label.value.trim()) throw new Error("Enter a version label."); const value = label.value, bytes = await editor.save(); await options.history!.save({ id: crypto.randomUUID(), label: value, ...options.identity() }, bytes, signal); drafts.delete("Version label"); await refresh(); }, false, "primary"); }
+      if (!readOnly) { const label = input(content, "Version label"); button(actions(content), "Save version", async () => { if (!label.value.trim()) throw new Error("Enter a version label."); await options.history!.saveVersion(label.value); drafts.delete("Version label"); await refresh(); }, false, "primary"); }
       const list = document.createElement("div"); content.append(list);
-      const versions = await options.history.list(signal);
+      const versions = await options.history.list();
       if (editor.mode !== mode || editor.document?.snapshot() !== query || panel.hidden || activeTab !== "history" || list.parentNode !== content || signal.aborted) return;
       if (!versions.length) text(list, "No saved versions yet.").className = "review-empty";
-      for (const version of versions) { const article = document.createElement("article"); list.append(article); text(article, version.label, "strong"); text(article, version.author, "p"); text(article, new Date(version.date).toLocaleString(), "small"); const controls = actions(article); button(controls, "Compare version", async () => compare(await options.history!.load(version.id, signal), version.label)); button(controls, "Restore version", async () => { await editor.restore(await options.history!.load(version.id, signal)); }, mode !== "edit"); }
+      for (const version of versions) { const article = document.createElement("article"); list.append(article); text(article, version.label, "strong"); text(article, version.author, "p"); text(article, new Date(version.date).toLocaleString(), "small"); const controls = actions(article); button(controls, "Compare version", async () => compare(version.id, version.label)); button(controls, "Restore version", () => options.history!.restoreVersion(version.id), mode !== "edit"); }
     }
     content.scrollTop = scroll;
     if (focusedKey) for (const node of content.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("[data-draft]")) if (node.dataset.draft === focusedKey) { node.focus(); if (start !== null && start !== undefined) node.setSelectionRange(start, end ?? start); break; }
@@ -175,6 +191,6 @@ export function createReviewPanel(root: ShadowRoot, editor: WordEditor, options:
     if (!comment) throw new Error("Choose a comment thread first.");
     await editor.review({ kind: "deleteCommentThread", id: comment.id }); activeComment = undefined; await refresh();
   }
-  async function compare(bytes: Uint8Array<ArrayBuffer>, name: string): Promise<void> { const current = editor.document!, query = current.snapshot(), differences = await compareDocuments(bytes, current, { signal }); if (editor.document !== current || current.snapshot() !== query) return; comparison = { query, name, differences }; await show("compare"); }
+  async function compare(source: File | string, name: string): Promise<void> { const current = editor.document!, query = current.snapshot(), differences = await editor.compare(source); if (editor.document !== current || current.snapshot() !== query) return; comparison = { query, name, differences }; await show("compare"); }
   return { hide() { visibility(false); }, get state() { return state; }, async setMode() { visibility(editor.mode === "review"); await refresh(); }, async toggle() { visibility(!!panel.hidden); await refresh(); }, show, navigate, decide, deleteComment, get filters() { return { author: authorFilter, type: typeFilter, resolved: showResolved }; }, async setFilters(author: string | undefined, type: string, resolved: boolean) { await editor.setReviewDisplay(editor.reviewDisplay, undefined, { ...(author === undefined ? {} : { author }), ...(type === "all" ? {} : { revisionType: type as "text" | "moves" | "format" }) }); showResolved = resolved; await show("changes"); }, async newComment() { await show("comments"); content.querySelector<HTMLTextAreaElement>('textarea[aria-label="New comment"]')?.focus(); }, refresh };
 }

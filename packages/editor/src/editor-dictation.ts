@@ -1,4 +1,4 @@
-import type { WordEditor } from "./editor.js";
+import type { TextActions } from "./editor-model.js";
 import { editorIcons } from "./editor-icons.js";
 
 export interface EditorDictationOptions {
@@ -7,7 +7,7 @@ export interface EditorDictationOptions {
   readonly listen: (request: Readonly<{ language: string; signal: AbortSignal; onTranscript: (text: string) => void }>) => Promise<void>;
 }
 
-export function showDictation(root: ShadowRoot, editor: WordEditor, provider: EditorDictationOptions, signal: AbortSignal, focus: () => void): void {
+export function showDictation(root: ShadowRoot, editor: TextActions, provider: EditorDictationOptions, signal: AbortSignal, focus: () => void): void {
   const snapshot = editor.document!.snapshot(), selection = editor.selection!;
   const dialog = document.createElement("dialog"), heading = document.createElement("h2"), source = document.createElement("p"), settings = document.createElement("div"), languageLabel = document.createElement("label"), language = document.createElement("input"), record = document.createElement("button"), transcriptLabel = document.createElement("label"), transcript = document.createElement("textarea"), status = document.createElement("p"), error = document.createElement("p"), actions = document.createElement("div"), cancel = document.createElement("button"), insert = document.createElement("button"), style = document.createElement("style");
   dialog.className = "dictation-dialog"; dialog.ariaLabel = "Dictate"; heading.textContent = "Dictate"; source.textContent = `Provided by ${provider.name}. Review the transcript before inserting it.`;
@@ -38,7 +38,7 @@ export function showDictation(root: ShadowRoot, editor: WordEditor, provider: Ed
   record.addEventListener("click", () => { void start(); }); transcript.addEventListener("input", update); cancel.addEventListener("click", dismiss);
   insert.addEventListener("click", () => { void (async () => {
     if (busy || recording || !transcript.value.trim()) return; busy = true; error.textContent = ""; update();
-    try { await editor.execute({ kind: "replace", selection, text: transcript.value, paragraphBreaks: true }, undefined, { ifUnchangedSince: snapshot, mode: "edit", signal }); dismiss(); }
+    try { await editor.replace(selection, transcript.value, snapshot, signal); dismiss(); }
     catch (cause) { if (!closed) error.textContent = cause instanceof Error ? cause.message : String(cause); }
     finally { if (!closed) { busy = false; update(); } }
   })(); });

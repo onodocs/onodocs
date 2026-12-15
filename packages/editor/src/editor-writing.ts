@@ -1,5 +1,5 @@
 import type { DocumentQuery, DocumentSelection } from "@onodocs/sdk";
-import type { WordEditor } from "./editor.js";
+import type { TextActions } from "./editor-model.js";
 
 export interface EditorWritingRequest {
   readonly document: DocumentQuery<"document">;
@@ -19,7 +19,7 @@ export interface EditorWritingOptions {
   readonly synonyms?: (request: EditorWritingRequest) => Promise<readonly EditorWritingSuggestion[]>;
 }
 
-export function showWriting(root: ShadowRoot, editor: WordEditor, kind: "check" | "rewrite" | "synonyms", provider: EditorWritingOptions, signal: AbortSignal, focus: () => void): void {
+export function showWriting(root: ShadowRoot, editor: TextActions, kind: "check" | "rewrite" | "synonyms", provider: EditorWritingOptions, signal: AbortSignal, focus: () => void): void {
   const dialog = document.createElement("dialog"), heading = document.createElement("h2"), source = document.createElement("p"), settings = document.createElement("div"), scope = document.createElement("select"), instruction = document.createElement("textarea"), run = document.createElement("button"), status = document.createElement("p"), body = document.createElement("div"), list = document.createElement("select"), detail = document.createElement("section"), description = document.createElement("p"), original = document.createElement("blockquote"), replacements = document.createElement("select"), preview = document.createElement("p"), error = document.createElement("p"), actions = document.createElement("div"), ignore = document.createElement("button"), close = document.createElement("button"), apply = document.createElement("button"), style = document.createElement("style");
   const title = { check: "Spelling and grammar", rewrite: "Writing assistance", synonyms: "Thesaurus" }[kind];
   dialog.className = "writing-dialog"; dialog.ariaLabel = title; heading.textContent = title; source.textContent = `Provided by ${provider.name}.`;
@@ -78,7 +78,7 @@ export function showWriting(root: ShadowRoot, editor: WordEditor, kind: "check" 
   apply.addEventListener("click", () => { void (async () => {
     const item = current(), replacement = item?.replacements[replacements.selectedIndex]; if (!item || replacement === undefined || busy) return;
     busy = true; applying = true; error.textContent = ""; update();
-    try { await editor.execute({ kind: "replace", selection: item.selection, text: replacement, paragraphBreaks: true }, undefined, { ifUnchangedSince: snapshot, mode: "edit", signal }); dismiss(); }
+    try { await editor.replace(item.selection, replacement, snapshot, signal); dismiss(); }
     catch (cause) { if (!closed) error.textContent = cause instanceof Error ? cause.message : String(cause); }
     finally { if (!closed) { busy = false; applying = false; update(); } }
   })(); });

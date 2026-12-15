@@ -1,14 +1,20 @@
-import { openTemplate, openDocument, type BrowserOptions } from "@onodocs/sdk/browser";
 import { templateTag, type TemplateBinding, type ParagraphContent } from "@onodocs/sdk";
-import { createDocument, type DocumentView, type DocumentAttachment } from "@onodocs/canvas";
-import type { WordEditor } from "./editor.js";
+import { type DocumentView, type DocumentAttachment } from "@onodocs/canvas";
+import type { DocumentSelection, DocumentEdit } from "@onodocs/sdk";
+import type { EditorDocument } from "./editor-model.js";
 import { editTemplateData } from "./template-editor-data.js";
 
 interface MergeField { readonly name: string; readonly label: string; readonly value?: string; readonly type?: string; readonly min?: string; readonly max?: string; readonly choices?: readonly Readonly<{ value: string; label: string }>[]; }
+interface MailingEditor {
+  readonly document: EditorDocument | undefined;
+  readonly selection: DocumentSelection | undefined;
+  execute(command: DocumentEdit): Promise<unknown>;
+}
 interface MailingsOptions {
   readonly root: ShadowRoot;
-  readonly editor: () => WordEditor;
-  readonly document: BrowserOptions | undefined;
+  readonly editor: MailingEditor;
+  readonly preview: (data: readonly unknown[], index: number, select: (value: number) => void) => Promise<void>;
+  readonly merge: (data: readonly unknown[], current: number | undefined, check: boolean) => Promise<number>;
   readonly signal: AbortSignal;
   readonly form: (title: string, fields: readonly MergeField[], submit: (values: Readonly<Record<string, string>>) => Promise<unknown>) => Promise<void>;
   readonly report: (message: string, error?: boolean) => void;
@@ -18,16 +24,13 @@ export function createMailings(options: MailingsOptions) {
   let recipients: Record<string, unknown>[] = [], index = 0;
   const matched = new Map<string, string>();
   const sample = [{ firstName: "Alex", lastName: "Morgan", company: "Example company", address: "12 Main Street", city: "London", postalCode: "SW1A 1AA", country: "United Kingdom", includeNote: true }];
-  function current(): WordEditor { const editor = options.editor(); if (!editor.document) throw new Error("Open a document first."); return editor; }
+  function current(): MailingEditor { const editor = options.editor; if (!editor.document) throw new Error("Open a document first."); return editor; }
   function records(): Record<string, unknown>[] { if (!recipients.length) throw new Error("Choose recipients before previewing or merging."); return recipients; }
   function choices(): { value: string; label: string }[] {
     const keys = new Set(recipients.flatMap(record => Object.keys(record)));
     return [...keys].sort().map(value => ({ value, label: value }));
   }
-  function download(bytes: Uint8Array<ArrayBuffer>, name: string): void {
-    const url = URL.createObjectURL(new Blob([bytes], { type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" })), anchor = document.createElement("a");
-    anchor.href = url; anchor.download = name; anchor.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }
+
   async function editRecipients(): Promise<void> {
     const result = await editTemplateData(options.root, recipients.length ? recipients : sample, options.signal, { title: "Mail merge recipients", collectionLabel: "Recipients", description: "Edit recipient values or paste a JSON array. Each record creates one document. Data stays in this browser session.", validate(value) {
       if (!Array.isArray(value) || !value.length || value.some(record => !record || typeof record !== "object" || Array.isArray(record))) throw new TypeError("Enter a nonempty array of recipient objects.");
@@ -79,38 +82,9 @@ export function createMailings(options: MailingsOptions) {
     });
   }
   async function preview(target = index): Promise<void> {
-    const data = records(); index = Math.max(0, Math.min(data.length - 1, target));
-    const template = await openTemplate(await current().save(), { ...options.document, signal: options.signal });
-    const dialog = document.createElement("dialog"), style = document.createElement("style"), heading = document.createElement("h2"), navigation = document.createElement("div"), count = document.createElement("span"), number = document.createElement("input"), viewport = document.createElement("div"), error = document.createElement("p"), actions = document.createElement("div");
-    dialog.ariaLabel = "Mail merge preview"; dialog.className = "merge-preview"; heading.textContent = "Preview results"; error.setAttribute("role", "alert");
-    style.textContent = `.merge-preview{width:1000px;max-width:calc(100vw - 24px);padding:18px}.merge-preview .merge-navigation{display:flex;align-items:center;justify-content:center;gap:6px;flex-wrap:wrap;margin:12px 0}.merge-preview .merge-navigation input{width:72px;border:1px solid #ccd3da}.merge-preview .merge-pages{height:55dvh;overflow:auto;background:#eceef1;border:12px solid #eceef1}.merge-preview .dialog-actions{flex-wrap:wrap}.merge-preview .merge-navigation button{min-width:36px}.merge-preview [role=alert]{margin-top:10px}`;
-    navigation.className = "merge-navigation"; viewport.className = "merge-pages"; actions.className = "dialog-actions"; number.type = "number"; number.min = "1"; number.max = String(data.length); number.ariaLabel = "Recipient number";
-    let rendered: ReturnType<typeof createDocument> | undefined, loaded: Awaited<ReturnType<typeof openDocument>> | undefined, bytes: Uint8Array<ArrayBuffer> | undefined, busy = false, closed = false;
-    const buttons: HTMLButtonElement[] = [];
-    function button(label: string, text: string, action: () => Promise<unknown> | void, parent = navigation): HTMLButtonElement {
-      const button = document.createElement("button"); button.type = "button"; button.ariaLabel = label; button.title = label; button.textContent = text; buttons.push(button); parent.append(button);
-      button.addEventListener("click", () => { void run(action); }); return button;
-    }
-    async function run(action: () => Promise<unknown> | void): Promise<void> {
-      if (busy || closed) return; busy = true; error.textContent = ""; buttons.forEach(button => button.disabled = true); number.disabled = true;
-      try { await action(); } catch (failure) { error.textContent = failure instanceof Error ? failure.message : String(failure); }
-      finally { busy = false; buttons.forEach(button => button.disabled = false); number.disabled = false; first.disabled = previous.disabled = index === 0; next.disabled = last.disabled = index === data.length - 1; }
-    }
-    async function show(target: number): Promise<void> {
-      if (!Number.isInteger(target) || target < 0 || target >= data.length) throw new RangeError(`Choose a recipient from 1 to ${data.length}.`);
-      const nextBytes = await template.generate(data[target], { signal: options.signal }), nextDocument = await openDocument(nextBytes, { ...options.document, signal: options.signal });
-      if (closed) { nextDocument.dispose(); return; }
-      rendered?.dispose(); loaded?.dispose(); viewport.replaceChildren(); loaded = nextDocument; bytes = nextBytes; index = target;
-      rendered = createDocument(loaded, { container: viewport, viewOptions: { zoom: "fit-width" } }); number.value = String(index + 1); count.textContent = `of ${data.length}`; viewport.scrollTop = 0;
-    }
-    const first = button("First recipient", "|‹", () => show(0)), previous = button("Previous recipient", "‹", () => show(index - 1)); navigation.append(number, count);
-    const next = button("Next recipient", "›", () => show(index + 1)), last = button("Last recipient", "›|", () => show(data.length - 1));
-    number.addEventListener("change", () => { void run(() => show(Number(number.value) - 1)); });
-    button("Download this document", "Download Word", () => { if (bytes) download(bytes, `merged-${index + 1}.docx`); }, actions);
-    button("Close preview", "Close", () => dialog.close(), actions);
-    function close(): void { if (closed) return; closed = true; dialog.close(); rendered?.dispose(); loaded?.dispose(); template.dispose(); dialog.remove(); options.signal.removeEventListener("abort", close); }
-    dialog.addEventListener("cancel", event => { if (busy) event.preventDefault(); }); dialog.addEventListener("close", close, { once: true }); options.signal.addEventListener("abort", close, { once: true });
-    dialog.append(style, heading, navigation, viewport, error, actions); options.root.append(dialog); dialog.showModal(); await run(() => show(index));
+    const data = records();
+    index = Math.max(0, Math.min(data.length - 1, target));
+    await options.preview(data, index, value => { index = value; });
   }
   async function find(): Promise<void> {
     records(); await options.form("Find recipient", [{ name: "search", label: "Name or value" }], async values => {
@@ -122,9 +96,8 @@ export function createMailings(options: MailingsOptions) {
   async function finish(check = false): Promise<void> {
     const data = records();
     await options.form(check ? "Check merge results" : "Finish & Merge", [{ name: "scope", label: "Recipients", value: "all", choices: [{ value: "all", label: `All ${data.length} recipients` }, { value: "current", label: `Current recipient (${index + 1})` }] }], async values => {
-      const template = await openTemplate(await current().save(), { ...options.document, signal: options.signal });
-      try { let count = 0; for (const [recordIndex, record] of data.entries()) { if (values.scope === "current" && recordIndex !== index) continue; const bytes = await template.generate(record, { signal: options.signal }); if (!check) download(bytes, `merged-${recordIndex + 1}.docx`); count++; } options.report(check ? `${count} documents generated successfully. Preview to review their content before downloading.` : `${count} merged documents downloaded.`); }
-      finally { template.dispose(); }
+      const count = await options.merge(data, values.scope === "current" ? index : undefined, check);
+      options.report(check ? `${count} documents generated successfully. Preview to review their content before downloading.` : `${count} merged documents downloaded.`);
     });
   }
   return [
@@ -148,7 +121,7 @@ export function createMailings(options: MailingsOptions) {
   ];
 }
 
-export function highlightMergeFields(doc: NonNullable<WordEditor["document"]>, view: DocumentView): DocumentAttachment[] {
+export function highlightMergeFields(doc: EditorDocument, view: DocumentView): DocumentAttachment[] {
   return doc.content.contentControls().all().filter(control => control.tag?.startsWith("onodocs:")).flatMap(control => doc.geometry.fragments(control).map(fragment => {
     const marker = document.createElement("span"); marker.className = "merge-field-highlight"; marker.setAttribute("aria-hidden", "true");
     Object.assign(marker.style, { display: "block", background: "#ffd54d40", outline: "1px solid #c8952780" });

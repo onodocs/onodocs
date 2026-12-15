@@ -1,9 +1,9 @@
-import type { BrowserDocument } from "@onodocs/sdk/browser";
+import type { EditorDocument } from "./editor-model.js";
 import type { DocumentEdit, DocumentElement, DocumentSelection } from "@onodocs/sdk";
 
 interface AccessibilityIssue { readonly element: DocumentElement; readonly title: string; readonly detail: string; readonly kind: "description" | "header" | "heading"; readonly level?: number; }
 
-function accessibilityIssues(document: BrowserDocument): AccessibilityIssue[] {
+function accessibilityIssues(document: EditorDocument): AccessibilityIssue[] {
   const issues: AccessibilityIssue[] = [], headings = new Map<string, number>();
   for (const element of document.content.descendants()) {
     if (element.kind === "image" && !element.description?.trim() || element.kind === "drawing" && !element.description.trim() && !element.textPath && !element.shape?.textBox) issues.push({ element, kind: "description", title: "Missing alternative text", detail: "Describe the information this picture or drawing conveys. Its purpose matters more than its appearance." });
@@ -18,7 +18,7 @@ function accessibilityIssues(document: BrowserDocument): AccessibilityIssue[] {
   return issues;
 }
 
-export function showAccessibility(root: ShadowRoot, current: () => BrowserDocument, editable: boolean, execute: (edit: DocumentEdit) => Promise<unknown>, select: (selection: DocumentSelection) => void, focus: () => void): void {
+export function showAccessibility(root: ShadowRoot, current: () => EditorDocument, editable: boolean, execute: (edit: DocumentEdit) => Promise<unknown>, select: (selection: DocumentSelection) => void, focus: () => void): void {
   const dialog = document.createElement("dialog"), title = document.createElement("h2"), summary = document.createElement("p"), layout = document.createElement("div"), list = document.createElement("select"), detail = document.createElement("section"), label = document.createElement("label"), description = document.createElement("textarea"), text = document.createElement("p"), actions = document.createElement("div"), error = document.createElement("p"), style = document.createElement("style");
   dialog.ariaLabel = "Check accessibility"; dialog.className = "accessibility-dialog"; title.textContent = "Check accessibility"; summary.setAttribute("role", "status");
   style.textContent = `.accessibility-dialog{width:700px;max-width:calc(100vw - 24px)}.accessibility-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px}.accessibility-grid.empty{display:block}.accessibility-grid.empty p{margin:20px 0}.accessibility-grid select{width:100%;max-width:none;height:230px;white-space:normal}.accessibility-grid option{padding:8px}.accessibility-grid section{min-width:0}.accessibility-grid p{line-height:1.5;margin-top:0}.accessibility-grid textarea{position:static;opacity:1;width:100%;height:110px;border:1px solid #b8c1cb;border-radius:4px;padding:8px;font:inherit;resize:vertical}.accessibility-dialog .dialog-actions{flex-wrap:wrap}.accessibility-dialog [role=alert]{margin-top:12px}@media(max-width:550px){.accessibility-grid{grid-template-columns:1fr}.accessibility-grid select{height:145px}}`;

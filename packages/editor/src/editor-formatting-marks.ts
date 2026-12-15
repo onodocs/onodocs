@@ -1,7 +1,7 @@
-import type { BrowserDocument } from "@onodocs/sdk/browser";
+import type { EditorDocument } from "./editor-model.js";
 import type { DocumentView, DocumentAttachment } from "@onodocs/canvas";
 
-export function formattingMarks(doc: BrowserDocument, view: DocumentView): DocumentAttachment[] {
+export function formattingMarks(doc: EditorDocument, view: DocumentView): DocumentAttachment[] {
   const attachments: DocumentAttachment[] = [], identity = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
   const namespace = "http://www.w3.org/2000/svg";
   for (const page of doc.pages) {

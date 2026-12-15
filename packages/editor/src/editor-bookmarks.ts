@@ -1,7 +1,7 @@
-import type { BrowserDocument } from "@onodocs/sdk/browser";
+import type { EditorDocument } from "./editor-model.js";
 import type { DocumentEdit, DocumentSelection } from "@onodocs/sdk";
 
-export function showBookmarks(root: ShadowRoot, current: () => BrowserDocument, selection: DocumentSelection, editable: boolean, execute: (edit: DocumentEdit) => Promise<unknown>, select: (selection: DocumentSelection) => void, focus: () => void): void {
+export function showBookmarks(root: ShadowRoot, current: () => EditorDocument, selection: DocumentSelection, editable: boolean, execute: (edit: DocumentEdit) => Promise<unknown>, select: (selection: DocumentSelection) => void, focus: () => void): void {
   const dialog = document.createElement("dialog"), form = document.createElement("form"), title = document.createElement("h2"), listLabel = document.createElement("label"), list = document.createElement("select"), nameLabel = document.createElement("label"), name = document.createElement("input"), hint = document.createElement("small"), actions = document.createElement("div"), error = document.createElement("p");
   dialog.ariaLabel = "Bookmarks"; dialog.className = "bookmark-dialog"; title.textContent = "Bookmarks";
   listLabel.textContent = "Existing bookmarks"; list.size = 6; list.ariaLabel = "Existing bookmarks"; listLabel.append(list);

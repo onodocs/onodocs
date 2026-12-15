@@ -38,7 +38,7 @@ export function readClipboard(html: string, listState = { groups: new Map<string
     preserve ||= tag === "pre" || node.style.whiteSpace.startsWith("pre");
     const formatting: TextFormatting = { ...inherited, ...htmlFormatting(node) };
     if (tag === "a") { const target = node.dataset.onodocsBookmark === undefined ? node.getAttribute("href") ?? "" : "#" + node.dataset.onodocsBookmark; link = /^(https?:\/\/|mailto:|#).+/i.test(target) ? target : null; }
-    if (node.dataset.onodocsChart !== undefined) { runs.push({ text: "", chart: { bytes: Uint8Array.from(atob(node.dataset.onodocsChart), value => value.charCodeAt(0)) }, link: link ?? null }); }
+    if (node.dataset.onodocsChart !== undefined) { runs.push({ text: "", chart: JSON.parse(node.dataset.onodocsChart), link: link ?? null }); }
     else if (node.dataset.onodocsEquation !== undefined) { runs.push({ text: node.textContent ?? "", equation: JSON.parse(node.dataset.onodocsEquation) }); }
     else if (tag === "br") {
       const type = node.dataset.onodocsBreak ?? (node.style.breakBefore === "page" || node.style.pageBreakBefore === "always" ? "page" : node.style.breakBefore === "column" ? "column" : undefined);

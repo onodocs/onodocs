@@ -5,26 +5,27 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { build } from "esbuild";
-import { createCollaborationService, CollaborationAccessError } from "@onodocs/sdk/collaboration";
+import { createCollaborationService, CollaborationAccessError, decodeCollaborationMessage, encodeCollaborationMessage } from "@onodocs/sdk/collaboration";
 
 export async function serveCollaboration({ port = 5195, database = join(homedir(), ".tmp/onodocs/collaboration-demo.sqlite") } = {}) {
   await mkdir(dirname(database), { recursive: true });
   const db = new DatabaseSync(database);
-  db.exec("CREATE TABLE IF NOT EXISTS documents (id TEXT PRIMARY KEY, token TEXT NOT NULL, bytes BLOB NOT NULL, metadata TEXT NOT NULL)");
-  db.exec("CREATE TABLE IF NOT EXISTS receipts (document_id TEXT NOT NULL, user TEXT NOT NULL, id TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY (document_id, user, id))");
-  const initial = await readFile(new URL("sample.docx", import.meta.url));
-  db.prepare("INSERT OR IGNORE INTO documents VALUES (?, ?, ?, ?)").run("brief", crypto.randomUUID(), initial, JSON.stringify({ checkpoint: crypto.randomUUID() }));
+  db.exec(`CREATE TABLE IF NOT EXISTS commits (
+    document_id TEXT NOT NULL, revision INTEGER NOT NULL, user TEXT NOT NULL, mutation TEXT NOT NULL,
+    digest TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(document_id, revision), UNIQUE(document_id, user, mutation))`);
+  const head = db.prepare("SELECT COALESCE(MAX(revision), 0) AS head FROM commits WHERE document_id = ?");
+  const commits = db.prepare("SELECT payload FROM commits WHERE document_id = ? AND revision > ? AND revision <= ? ORDER BY revision");
+  const receipt = db.prepare("SELECT revision, user, mutation AS id, digest FROM commits WHERE document_id = ? AND user = ? AND mutation = ?");
+  const append = db.prepare(`INSERT INTO commits SELECT ?, ?, ?, ?, ?, ?
+    WHERE (SELECT COALESCE(MAX(revision), 0) FROM commits WHERE document_id = ?) = ?`);
   const users = new Map([["alex", { id: "alex", name: "Alex Morgan", role: "edit" }], ["sam", { id: "sam", name: "Sam Rivera", role: "edit" }], ["jo", { id: "jo", name: "Jo Chen", role: "review" }]]);
   const storage = {
-    async load(id) { const row = db.prepare("SELECT * FROM documents WHERE id = ?").get(id); if (!row) throw new Error("Document not found"); return { token: row.token, bytes: new Uint8Array(row.bytes), ...JSON.parse(row.metadata) }; },
-    async receipt(id, user, mutationId) { return db.prepare("SELECT digest FROM receipts WHERE document_id = ? AND user = ? AND id = ?").get(id, user, mutationId)?.digest; },
-    async compareExchange(id, token, next, receipt) {
-      db.exec("BEGIN IMMEDIATE");
-      try {
-        const changed = db.prepare("UPDATE documents SET token = ?, bytes = ?, metadata = ? WHERE id = ? AND token = ?").run(next.token, next.bytes, JSON.stringify({ checkpoint: next.checkpoint }), id, token).changes === 1;
-        if (changed) db.prepare("INSERT INTO receipts VALUES (?, ?, ?, ?)").run(id, receipt.user, receipt.id, receipt.digest);
-        db.exec("COMMIT"); return changed;
-      } catch (error) { db.exec("ROLLBACK"); throw error; }
+    async head(id) { return head.get(id).head; },
+    async checkpoint() { return { revision: 0, bytes: new Uint8Array(await readFile(new URL("sample.docx", import.meta.url))) }; },
+    async commits(id, after, through) { return commits.all(id, after, through).map(row => decodeCollaborationMessage(row.payload)); },
+    async receipt(id, user, mutation) { return receipt.get(id, user, mutation); },
+    async append(id, expected, commit) {
+      return append.run(id, commit.revision, commit.user, commit.id, commit.digest, encodeCollaborationMessage(commit), id, expected).changes === 1;
     },
   };
   let service = createCollaborationService({ storage, async authorize(id, user) { return id === "brief" ? users.get(user) : undefined; } });
@@ -37,8 +38,8 @@ export async function serveCollaboration({ port = 5195, database = join(homedir(
         if (request.headers.origin !== `http://${request.headers.host}` || !request.headers["content-type"]?.startsWith("application/json")) { response.writeHead(403).end(); return; }
         const user = request.headers.cookie?.split(";").map(value => value.trim()).find(value => value.startsWith("demo-user="))?.slice("demo-user=".length);
         const chunks = []; for await (const chunk of request) chunks.push(chunk);
-        const reply = await service.exchange("brief", JSON.parse(Buffer.concat(chunks).toString("utf8")), user);
-        response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(reply)); return;
+        const reply = await service.exchange("brief", decodeCollaborationMessage(Buffer.concat(chunks).toString("utf8")), user);
+        response.writeHead(200, { "Content-Type": "application/json" }).end(encodeCollaborationMessage(reply)); return;
       }
       if (url.pathname === "/main.js") { response.writeHead(200, { "Content-Type": "text/javascript" }).end(bundle.outputFiles[0].contents); return; }
       if (url.pathname === "/") {

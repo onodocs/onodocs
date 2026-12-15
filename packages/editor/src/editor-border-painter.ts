@@ -1,10 +1,10 @@
-import type { BrowserDocument } from "@onodocs/sdk/browser";
+import type { EditorDocument } from "./editor-model.js";
 import type { DocumentEdit, DocumentTable, TableBorder } from "@onodocs/sdk";
 import type { DocumentAttachment, DocumentView } from "@onodocs/canvas";
 
-export function tableBorderPainter(document: BrowserDocument, view: DocumentView, table: DocumentTable, pen: () => TableBorder, paint: (command: DocumentEdit, label: string) => void, mode: "paint" | "erase" = "paint"): DocumentAttachment[] {
+export function tableBorderPainter(document: EditorDocument, view: DocumentView, table: DocumentTable, pen: () => TableBorder, paint: (command: DocumentEdit, label: string) => void, mode: "paint" | "erase" = "paint"): DocumentAttachment[] {
   const ranges = new Map(table.rows.flatMap((row, rowIndex) => row.cells.map(cell => [cell.id, cell.mergedRange ?? { rowIndex, columnIndex: cell.columnIndex, rowCount: 1, columnCount: cell.columnSpan }] as const)));
-  const edges: { id: string; side: "top" | "bottom" | "start" | "end"; page: number; axis: "x" | "y"; position: number; from: number; to: number; fragment: ReturnType<BrowserDocument["geometry"]["fragments"]>[number]; label: string }[] = [];
+  const edges: { id: string; side: "top" | "bottom" | "start" | "end"; page: number; axis: "x" | "y"; position: number; from: number; to: number; fragment: ReturnType<EditorDocument["geometry"]["fragments"]>[number]; label: string }[] = [];
   const rtl = table.properties.authored.rightToLeft;
   for (const [rowIndex, row] of table.rows.entries()) for (const cell of row.cells) {
     const fragments = document.geometry.fragments(cell);

@@ -25,7 +25,7 @@ export interface ApplicationEditor {
   dispose(): void;
 }
 
-export async function openApplicationEditor(options: ApplicationOptions): Promise<ApplicationEditor> {
+export async function openApplicationEditor({ input, name, ...options }: ApplicationOptions): Promise<ApplicationEditor> {
   const lifetime = new AbortController();
   const signal = AbortSignal.any([lifetime.signal, options.signal, options.document?.signal].filter((value): value is AbortSignal => value !== undefined));
   signal.throwIfAborted();
@@ -82,7 +82,7 @@ export async function openApplicationEditor(options: ApplicationOptions): Promis
   try {
     const recovered = options.restoreRecovery ? await options.recovery?.read() : undefined;
     signal.throwIfAborted();
-    await editor.open(recovered ?? options.input, options.name);
+    await editor.open(recovered ?? input, name);
     signal.throwIfAborted();
     if (recovered) revision++;
     emit("ready");

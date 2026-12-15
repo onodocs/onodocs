@@ -1,13 +1,16 @@
 import { createEditor, type EditorOptions, type WordEditor } from "./editor.js";
-import { createFormDesigner, type FormDesigner } from "./forms.js";
+import { createFormDesigner, openFormProject, saveFormProject, type FormDesigner } from "./forms.js";
 import { createTemplateEditor, type TemplateEditor } from "./template-editor.js";
 
-import { createFormDefinition } from "@onodocs/sdk/forms";
-import { zipSync, unzipSync, strToU8, strFromU8 } from "fflate";
+import type { DocumentQuery, DocumentSnapshot } from "@onodocs/sdk";
 
-export async function openDesigner(options: Readonly<{ kind: "form" | "template"; root: ShadowRoot; editor: WordEditor; document: EditorOptions["document"]; signal: AbortSignal }>): Promise<void> {
+export async function openDesigner(options: Readonly<{
+  kind: "form" | "template"; root: ShadowRoot; document: EditorOptions["document"]; signal: AbortSignal;
+  source: DocumentQuery<"document">;
+  capture(signal: AbortSignal): Promise<DocumentSnapshot>;
+  apply(model: DocumentSnapshot, source: DocumentQuery<"document">, signal: AbortSignal): Promise<void>;
+}>): Promise<void> {
   const dialog = document.createElement("dialog"), style = document.createElement("style"), heading = document.createElement("h2"), description = document.createElement("p"), body = document.createElement("div"), design = document.createElement("div"), preview = document.createElement("div"), footer = document.createElement("div"), error = document.createElement("p");
-  const source = options.editor.document!.snapshot();
   const isForm = options.kind === "form", title = isForm ? "Form designer" : "Template designer";
   dialog.className = "designer-dialog"; dialog.setAttribute("aria-label", title); heading.textContent = title;
   description.textContent = isForm ? "Design a form from this document. Download a form project to keep its Word template and field rules together." : "Design reusable fields and preview sample values. Use template applies the authored template to your document.";
@@ -31,36 +34,34 @@ export async function openDesigner(options: Readonly<{ kind: "form" | "template"
     const url = URL.createObjectURL(new Blob([bytes], { type })), anchor = document.createElement("a"); anchor.href = url; anchor.download = name; anchor.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
   async function exportForm(): Promise<void> {
-    const saved = await form!.save(); signal.throwIfAborted();
-    download(zipSync({ "template.docx": saved.bytes, "form.json": strToU8(JSON.stringify(saved.definition, null, 2)) }), "form-project.zip", "application/zip");
+    const bytes = await saveFormProject(form!); signal.throwIfAborted();
+    download(bytes, "form-project.zip", "application/zip");
   }
   const back = button("Back to design", () => { filling?.dispose(); filling = undefined; preview.replaceChildren(); preview.hidden = true; design.hidden = false; back.hidden = true; }); back.hidden = true;
   dialog.addEventListener("cancel", event => { event.preventDefault(); if (!busy) close(); }); dialog.showModal();
   try {
-    const bytes = await options.editor.save(); signal.throwIfAborted();
+    const model = await options.capture(signal); signal.throwIfAborted();
     if (isForm) {
       form = createFormDesigner({ container: design, ...(options.document ? { document: options.document } : {}), onExportProject: () => run(exportForm), onPreview: () => run(async () => {
-        const saved = await form!.save(); signal.throwIfAborted();
+        const saved = await form!.capture(); signal.throwIfAborted();
         filling?.dispose(); preview.replaceChildren();
         filling = createEditor({ container: preview, ...(options.document ? { document: options.document } : {}), form: saved.definition, mode: "form", allowedModes: ["form"], toolbar: ["save", "pdf"], onFormComplete(result) { download(result.bytes, "completed-form.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"); } });
-        try { await filling.open(saved.bytes); signal.throwIfAborted(); } catch (failure) { filling.dispose(); filling = undefined; throw failure; }
+        try { await filling.open(saved.model); signal.throwIfAborted(); } catch (failure) { filling.dispose(); filling = undefined; throw failure; }
         design.hidden = true; preview.hidden = false; back.hidden = false; body.scrollTop = 0;
       }) });
-      await form.open(bytes); signal.throwIfAborted();
+      await form.open(model); signal.throwIfAborted();
       button("Open form project", () => {
         const picker = document.createElement("input"); picker.type = "file"; picker.accept = ".zip";
         picker.addEventListener("change", () => { const file = picker.files?.[0]; if (file) void run(async () => {
-          const files = unzipSync(new Uint8Array(await file.arrayBuffer()));
-          if (!files["template.docx"] || !files["form.json"]) throw new Error("Choose a form project containing template.docx and form.json.");
-          const definition = createFormDefinition(JSON.parse(strFromU8(files["form.json"]))); signal.throwIfAborted(); await form!.open(files["template.docx"], definition);
+          await openFormProject(form!, file, signal);
           filling?.dispose(); filling = undefined; preview.replaceChildren(); preview.hidden = true; design.hidden = false; back.hidden = true;
         }); }); picker.click();
       });
       button("Close", close); button("Download form project", exportForm, true);
     } else {
       template = createTemplateEditor({ container: design, ...(options.document ? { document: options.document } : {}) });
-      await template.open(bytes); signal.throwIfAborted();
-      button("Cancel", close); button("Use template", async () => { const bytes = await template!.saveTemplate(); signal.throwIfAborted(); await options.editor.restore(bytes, { ifUnchangedSince: source, mode: "edit", signal }); close(); }, true);
+      await template.open(model); signal.throwIfAborted();
+      button("Cancel", close); button("Use template", async () => { const selected = await template!.captureTemplate(); signal.throwIfAborted(); await options.apply(selected, options.source, signal); close(); }, true);
     }
   } catch (failure) { close(); throw failure; }
 }

@@ -1,7 +1,7 @@
-import type { BrowserDocument } from "@onodocs/sdk/browser";
+import type { EditorDocument } from "./editor-model.js";
 import type { DocumentEdit } from "@onodocs/sdk";
 
-export function arrangeObjects(document: BrowserDocument, ids: readonly string[], relative: string, horizontal: string, vertical: string): DocumentEdit {
+export function arrangeObjects(document: EditorDocument, ids: readonly string[], relative: string, horizontal: string, vertical: string): DocumentEdit {
   const objects = ids.map(id => {
     const element = document.content.get(id);
     if (!element || element.kind !== "image" && element.kind !== "drawing" || element.kind === "drawing" && !element.shape && !element.group) throw new Error("Select editable pictures or shapes in the Selection Pane.");

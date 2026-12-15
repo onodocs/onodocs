@@ -1,3 +1,4 @@
+import { zipSync, unzipSync, strToU8, strFromU8 } from "fflate";
 import { createEditor, type EditorOptions, type WordEditor } from "./editor.js";
 import { openApplicationEditor, type ApplicationOptions, type ApplicationEditor } from "./application.js";
 import { createForm, createFormDefinition, type DocumentForm, type FormAnswers, type FormDefinition, type FormField } from "@onodocs/sdk/forms";
@@ -51,9 +52,10 @@ export async function openForm(options: FormOptions): Promise<FormView> {
 export interface FormDesigner {
   readonly editor: WordEditor;
   readonly definition: FormDefinition;
-  open(input: ArrayBuffer | Uint8Array | Blob, definition?: FormDefinition): Promise<void>;
+  open(input: import("@onodocs/sdk").DocumentInput, definition?: FormDefinition): Promise<void>;
   addField(field: FormField, insert?: boolean): Promise<void>;
   removeField(id: string): Promise<void>;
+  capture(): Promise<Readonly<{ model: import("@onodocs/sdk").DocumentSnapshot; definition: FormDefinition }>>;
   save(): Promise<Readonly<{ bytes: Uint8Array<ArrayBuffer>; definition: FormDefinition }>>;
   dispose(): void;
 }
@@ -121,6 +123,13 @@ export function createFormDesigner(options: FormDesignerOptions): FormDesigner {
       remove.addEventListener("click", () => { void result.removeField(field.id).catch(error => { status.textContent = String(error); }); }); row.append(edit, remove); list.append(row);
     }
   }
+  async function capture<T>(operation: () => Promise<T>) {
+    const snapshot = definition, query = editor.document!.snapshot(), tags = new Set(query.contentControls().map(control => control.tag));
+    if (snapshot.fields.some(field => !tags.has(field.tag))) throw new Error("A field region was removed. Restore it or remove its form rule before saving.");
+    const value = await operation();
+    if (definition !== snapshot || editor.document!.snapshot() !== query) throw new Error("The form changed while saving. Save again.");
+    return { value, definition: snapshot };
+  }
   const result: FormDesigner = {
     editor,
     get definition() { return definition; },
@@ -136,12 +145,13 @@ export function createFormDesigner(options: FormDesignerOptions): FormDesigner {
       status.textContent = "Field saved. Preview the form to fill its answer regions.";
     },
     async removeField(id) { await editor.execute(undefined, () => { definition = { ...definition, fields: definition.fields.filter(field => field.id !== id) }; render(); }); },
+    async capture() {
+      const { value: model, definition } = await capture(() => editor.document!.captureModel());
+      return { model, definition };
+    },
     async save() {
-      const snapshot = definition, query = editor.document!.snapshot(), tags = new Set(query.contentControls().map(control => control.tag));
-      if (snapshot.fields.some(field => !tags.has(field.tag))) throw new Error("A field region was removed. Restore it or remove its form rule before saving.");
-      const bytes = await editor.save();
-      if (definition !== snapshot || editor.document!.snapshot() !== query) throw new Error("The form changed while saving. Save again.");
-      return { bytes, definition: snapshot };
+      const { value: bytes, definition } = await capture(() => editor.save());
+      return { bytes, definition };
     },
     dispose() { editor.dispose(); shell.remove(); }
   };
@@ -158,4 +168,17 @@ function styles(): HTMLStyleElement {
   const style = document.createElement("style");
   style.textContent = ":host{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:24px;align-items:start;font:14px system-ui;color:#26343a}aside,form{padding:24px;background:#fff;border:1px solid #dce1e6;border-radius:8px}aside form{padding:0;border:0}[hidden]{display:none!important}.field-row{display:flex;gap:5px}.field-row button:first-child{flex:1;text-align:left}h2{font-size:20px;margin:0 0 16px}label{display:grid;gap:7px;margin:18px 0}label>span{font-weight:600}small:empty{display:none}input:disabled{background:#f2f5f3;color:#64716b}label:has(input[type=checkbox]){grid-template-columns:24px 1fr;align-items:center}label:has(input[type=checkbox])>input{grid-column:1;grid-row:1}label:has(input[type=checkbox])>span{grid-column:2}label:has(input[type=checkbox])>small{grid-column:2}input,select,textarea,button{font:inherit;box-sizing:border-box;max-width:100%;padding:10px 12px;border:1px solid #a9b5bd;border-radius:4px}textarea{min-height:105px;resize:vertical}input[type=checkbox]{width:20px;height:20px;padding:0;accent-color:#176d60}button{cursor:pointer;background:#f4f6f7}button[type=submit]{background:#176d60;color:white;width:100%;margin-top:12px}small{color:#58656c}small[role=alert]{color:#a32828}input[aria-invalid=true],select[aria-invalid=true],textarea[aria-invalid=true]{border-color:#a32828}:focus-visible{outline:2px solid #176d60;outline-offset:2px}@media(max-width:1050px){:host{grid-template-columns:minmax(0,1fr)}:host>div{min-width:0}:host>aside{grid-row:1;max-height:45dvh;overflow:auto}.form-panel{grid-row:1}}";
   return style;
+}
+
+export async function saveFormProject(designer: FormDesigner) {
+  const saved = await designer.save();
+  return zipSync({ "template.docx": saved.bytes, "form.json": strToU8(JSON.stringify(saved.definition, null, 2)) });
+}
+
+export async function openFormProject(designer: FormDesigner, project: Blob, signal?: AbortSignal) {
+  const input = await project.arrayBuffer();
+  signal?.throwIfAborted();
+  const files = unzipSync(new Uint8Array(input), { filter: entry => entry.name === "template.docx" || entry.name === "form.json" });
+  if (!files["template.docx"] || !files["form.json"]) throw new Error("Choose a form project containing template.docx and form.json.");
+  await designer.open(files["template.docx"], createFormDefinition(JSON.parse(strFromU8(files["form.json"]))));
 }

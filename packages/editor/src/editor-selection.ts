@@ -1,8 +1,8 @@
-import type { BrowserDocument } from "@onodocs/sdk/browser";
+import type { EditorDocument } from "./editor-model.js";
 import type { DocumentView } from "@onodocs/canvas";
 import { editorIcons } from "./editor-icons.js";
 
-export function createSelectionPane(current: () => BrowserDocument, view: () => DocumentView | undefined, selected: () => string | undefined, viewportTop: () => number, choose: (id: string, pageIndex: number) => void, arrange: () => void, editable: () => boolean, close: () => void) {
+export function createSelectionPane(current: () => EditorDocument, view: () => DocumentView | undefined, selected: () => string | undefined, viewportTop: () => number, choose: (id: string, pageIndex: number) => void, arrange: () => void, editable: () => boolean, close: () => void) {
   const element = document.createElement("aside"), header = document.createElement("header"), title = document.createElement("strong"), dismiss = document.createElement("button"), search = document.createElement("input"), scope = document.createElement("select"), list = document.createElement("div"), count = document.createElement("p");
   element.className = "navigation-pane selection-pane"; element.setAttribute("aria-label", "Selection"); title.textContent = "Selection";
   dismiss.type = "button"; dismiss.textContent = "×"; dismiss.ariaLabel = "Close Selection"; dismiss.addEventListener("click", close); header.append(title, dismiss);
@@ -13,9 +13,9 @@ export function createSelectionPane(current: () => BrowserDocument, view: () => 
   arrangeButton.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">${editorIcons["picture:align"]}</svg><span>Align selected objects</span>`;
   arrangeButton.addEventListener("click", arrange); element.append(arrangeButton);
   const lifetime = new AbortController();
-  let chosen: string | undefined, owner: BrowserDocument | undefined;
+  let chosen: string | undefined, owner: EditorDocument | undefined;
   const included = new Set<string>();
-  let snapshot: ReturnType<BrowserDocument["snapshot"]> | undefined, page = -1;
+  let snapshot: ReturnType<EditorDocument["snapshot"]> | undefined, page = -1;
   function currentPage(): number {
     const canvas = view(), pages = current().pages;
     if (!canvas || !pages.length) return 0;

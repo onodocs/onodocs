@@ -1,15 +1,15 @@
-import type { BrowserDocument } from "@onodocs/sdk/browser";
+import type { EditorDocument } from "./editor-model.js";
 import type { DocumentSelection, DocumentTextRange } from "@onodocs/sdk";
 import type { DocumentView } from "@onodocs/canvas";
 
-export function createNavigationPane(current: () => BrowserDocument, view: () => DocumentView | undefined, select: (selection: DocumentSelection) => void, close: () => void) {
+export function createNavigationPane(current: () => EditorDocument, view: () => DocumentView | undefined, select: (selection: DocumentSelection) => void, close: () => void) {
   const element = document.createElement("aside"), header = document.createElement("header"), title = document.createElement("strong"), dismiss = document.createElement("button");
   element.className = "navigation-pane"; element.setAttribute("part", "navigation"); element.setAttribute("aria-label", "Navigation"); title.textContent = "Navigation";
   dismiss.type = "button"; dismiss.textContent = "×"; dismiss.setAttribute("aria-label", "Close Navigation"); dismiss.addEventListener("click", close); header.append(title, dismiss);
   const search = document.createElement("input"), tabs = document.createElement("div"), content = document.createElement("div"), count = document.createElement("p"), arrows = document.createElement("div");
   search.type = "search"; search.placeholder = "Search document"; search.setAttribute("aria-label", "Search document"); tabs.className = "navigation-tabs"; tabs.setAttribute("role", "tablist"); tabs.setAttribute("aria-label", "Navigation views");
   content.className = "navigation-list"; content.setAttribute("role", "tabpanel"); count.setAttribute("role", "status"); arrows.className = "navigation-arrows";
-  let active = "Headings", snapshot: ReturnType<BrowserDocument["snapshot"]> | undefined, selected = -1;
+  let active = "Headings", snapshot: ReturnType<EditorDocument["snapshot"]> | undefined, selected = -1;
   let matches: readonly DocumentTextRange[] = [];
   const buttons = new Map<string, HTMLButtonElement>();
   for (const name of ["Headings", "Pages", "Results"]) {

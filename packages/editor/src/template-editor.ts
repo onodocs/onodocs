@@ -1,8 +1,9 @@
 import { createEditor, type EditorOptions, type WordEditor } from "./editor.js";
-import { openTemplate } from "@onodocs/sdk/browser";
-import { templateTag, type TemplateBinding } from "@onodocs/sdk";
+import { openTemplate, openDocument } from "@onodocs/sdk/browser";
+import type { DocumentInput, DocumentSnapshot } from "@onodocs/sdk";
 import { editorIcons } from "./editor-icons.js";
-import { editTemplateData, fieldName, isSampleImage } from "./template-editor-data.js";
+import { templateFields } from "./template-fields.js";
+import { editTemplateData } from "./template-editor-data.js";
 
 export interface TemplateEditorOptions extends EditorOptions {
   readonly sampleData?: unknown;
@@ -12,21 +13,13 @@ export interface TemplateEditor {
   readonly editor: WordEditor;
   readonly element: HTMLElement;
   readonly previewing: boolean;
-  open(input: ArrayBuffer | Uint8Array | Blob, name?: string): Promise<void>;
+  open(input: DocumentInput, name?: string): Promise<void>;
   preview(data?: unknown): Promise<void>;
   design(): Promise<void>;
+  captureTemplate(): Promise<DocumentSnapshot>;
   saveTemplate(): Promise<Uint8Array<ArrayBuffer>>;
   dispose(): void;
 }
-
-const fieldKinds = {
-  value: { name: "Text field", description: "Insert a name, date, amount or other value.", icon: "replace" },
-  repeat: { name: "Repeating content", description: "Repeat a table row or paragraph for each item.", icon: "table" },
-  if: { name: "Conditional content", description: "Show a section only when a condition is met.", icon: "page" },
-  image: { name: "Image field", description: "Use a logo or photo from your data.", icon: "image" },
-  section: { name: "Reusable section", description: "Save selected content to use elsewhere.", icon: "save" },
-  include: { name: "Insert reusable section", description: "Place a saved section with its own data.", icon: "link" },
-} as const;
 
 export function createTemplateEditor(options: TemplateEditorOptions): TemplateEditor {
   const host = document.createElement("section"), root = host.attachShadow({ mode: "open" });
@@ -43,10 +36,8 @@ button,input,select{font:inherit;color:inherit}button{cursor:pointer;border:1px 
 <section class="preview-panel" hidden><div class="preview-note"><h2>Document preview</h2><p>Sample values have filled the template. You can edit this document and download it as Word or PDF.</p></div><h3>Try different values</h3><p class="help">Change sample values, then refresh the preview. Your template stays separate.</p><button class="wide" data-action="data">Edit sample values</button><div class="sidebar-footer"><p class="data-summary"></p><button data-action="batch" hidden>Download all documents</button></div></section></aside><div class="document"></div></div><output class="status" role="status"></output>`;
   options.container.append(host);
   const get = <T extends HTMLElement>(selector: string) => root.querySelector<T>(selector)!;
-  const field = get<HTMLSelectElement>('[aria-label="Data field"]'), section = get<HTMLInputElement>('[aria-label="Section name"]'), scope = get<HTMLSelectElement>('[aria-label="Template content scope"]'), format = get<HTMLSelectElement>('[aria-label="Value format"]'), currency = get<HTMLInputElement>('[aria-label="Currency"]'), width = get<HTMLInputElement>('[aria-label="Template image width"]'), height = get<HTMLInputElement>('[aria-label="Template image height"]'), image = get<HTMLInputElement>('[aria-label="Sample image"]');
-  const inspector = get<HTMLFormElement>(".inspector"), status = get<HTMLOutputElement>("output"), list = get<HTMLDivElement>(".field-list");
   let sample: unknown = structuredClone(options.sampleData ?? { customer: "Willow Design", amount: 1250, date: "2026-10-08", includeNote: true, items: [{ name: "Design", price: 1250 }], logo: null });
-  let templateBytes: Uint8Array<ArrayBuffer> | undefined, previewing = false, disposed = false, busy = false, selectedId = "", kind: TemplateBinding["kind"] = "value", panel = "list";
+  let design: DocumentSnapshot | undefined, previewing = false, disposed = false, busy = false;
   const lifetime = new AbortController();
   const templateCommands = [
     { name: "add", label: "Add field", group: "Fields", icon: "new" },
@@ -55,166 +46,44 @@ button,input,select{font:inherit;color:inherit}button{cursor:pointer;border:1px 
     { name: "preview", label: "Preview document", group: "Preview", icon: "find" },
     { name: "save", label: "Download template", group: "Template", icon: "save" },
   ].map(command => ({ id: `template:${command.name}`, label: command.label, ribbon: { tab: "Template", group: command.group, icon: command.icon }, execute: async () => action(command.name) }));
-  const editor = createEditor({ ...options, container: get(".document"), commands: [...options.commands ?? [], ...templateCommands], toolbar: options.toolbar === false ? false : [...(options.toolbar ?? ["save", "pdf", "undo", "redo", "bold", "italic", "underline", "strike", "color", "font", "size", "alignment", "style", "list", "table", "tableTools", "image", "imageTools", "link", "find", "replace", "page", "header", "footer"]).filter(name => !["open", "new"].includes(name)), ...templateCommands.map(command => command.id)], async onChange(editor, change) { refreshBindings(); await options.onChange?.(editor, change); } });
-  const report = (message: string, error = false) => { status.textContent = message; status.dataset.error = String(error); };
-  function showPanel(value: string): void {
-    panel = value;
-    get(".overview").hidden = previewing || value !== "list";
-    get(".picker").hidden = previewing || value !== "picker";
-    inspector.hidden = previewing || value !== "inspector";
-    get(".preview-panel").hidden = !previewing;
-  }
-  function mode(): void {
-    showPanel("list");
-    const label = get(".mode-label"); label.textContent = previewing ? "Preview" : "Design"; label.dataset.preview = String(previewing);
-    get('[data-action="design"]').hidden = !previewing;
-    refreshDataSummary();
-  }
-  function refreshDataSummary(): void {
-    const multiple = Array.isArray(sample), count = Array.isArray(sample) ? sample.length : 1;
-    root.querySelectorAll(".data-summary").forEach(element => { element.textContent = multiple ? `${count} sample records. Preview shows the first record.` : "Sample values let you check the result before using real data."; });
-    get('[data-action="batch"]').hidden = !multiple;
-  }
-  function icon(name: string): SVGElement {
-    const result = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    for (const [key, value] of Object.entries({ viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "1.6", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" })) result.setAttribute(key, value);
-    result.innerHTML = editorIcons[name] ?? editorIcons.replace!;
-    return result;
-  }
-  function bindingName(value: TemplateBinding): string { return fieldName("name" in value ? value.name + (value.kind === "include" && value.path?.length ? ` · ${value.path.join(".")}` : "") : value.path.join(".") || "Current item"); }
-  function refreshBindings(): void {
-    list.replaceChildren();
-    for (const control of editor.document?.content.contentControls() ?? []) {
-      if (!control.tag?.startsWith("onodocs:")) continue;
-      let value: TemplateBinding;
-      try { value = JSON.parse(control.tag.slice(8)); if (!fieldKinds[value.kind]) continue; } catch { continue; }
-      const button = document.createElement("button"), text = document.createElement("span"), title = document.createElement("strong"), type = document.createElement("small");
-      button.type = "button"; button.className = "field-item"; button.dataset.controlId = control.id;
-      title.textContent = bindingName(value); type.textContent = fieldKinds[value.kind].name;
-      if (value.kind === "value" && value.path.length === 1 && control.parent) {
-        const parent = editor.document!.content.within(control.parent).closest("contentControl").first();
-        if (parent?.tag?.startsWith("onodocs:")) {
-          try { const container: TemplateBinding = JSON.parse(parent.tag.slice(8)); title.textContent = `${bindingName(container)} · ${bindingName(value)}`; } catch { }
-        }
-      }
-      text.append(title, type); button.append(icon(fieldKinds[value.kind].icon), text);
-      button.addEventListener("click", () => editBinding(control.id)); list.append(button);
-    }
-    get(".count").textContent = String(list.childElementCount);
-    if (!list.childElementCount) { const empty = document.createElement("p"); empty.className = "empty"; empty.textContent = "No fields yet. Select the text or table row you want to fill, then choose Add field."; list.append(empty); }
-  }
-  function refreshFields(selected = field.value): void {
-    field.replaceChildren(new Option("Choose a data field", ""));
-    const query = editor.document?.content;
-    let owner = selectedId ? query?.get(selectedId)?.parent : editor.selection ? query?.get(editor.selection.start.paragraphId) : undefined;
-    let reusableContext: string | undefined;
-    while (owner) {
-      if (owner.kind === "contentControl" && owner.tag?.startsWith("onodocs:")) {
-        try {
-          const container: TemplateBinding = JSON.parse(owner.tag.slice(8));
-          if (container.kind === "repeat") break;
-          if (container.kind === "section") { reusableContext = bindingName(container); break; }
-        } catch { }
-      }
-      owner = owner.parent;
-    }
-    const context = Array.isArray(sample) ? sample[0] : sample;
-    function visit(value: unknown, path: string[], label: string): void {
-      const collection = Array.isArray(value), object = value !== null && typeof value === "object" && !(value instanceof Date), picture = isSampleImage(value);
-      const allowed = kind === "repeat" ? collection : kind === "if" ? typeof value === "boolean" || collection : kind === "image" ? value === null || picture : kind === "include" ? true : !object;
-      if (allowed && path.length) field.add(new Option(label, JSON.stringify(path)));
-      if (collection) {
-        if (value[0] && typeof value[0] === "object" && !(value[0] instanceof Date)) for (const [key, child] of Object.entries(value[0])) visit(child, [key], `${reusableContext ?? `${label} item`} · ${key}`);
-        else if (value.length && kind === "value") field.add(new Option(reusableContext ?? `${label} item`, "[]"));
-      } else if (object && !picture) for (const [key, child] of Object.entries(value)) visit(child, [...path, key], label ? `${label}.${key}` : key);
-    }
-    if (kind === "include") field.add(new Option("Current record", "[]"));
-    visit(context, [], "");
-    if (selected && ![...field.options].some(option => option.value === selected)) field.add(new Option(`${reusableContext ? `${reusableContext} · ` : ""}${JSON.parse(selected).join(".") || "Current item"} (not in sample values)`, selected));
-    field.value = selected;
-  }
-  function selectionSummary(): void {
-    const range = editor.selection, paragraph = range && editor.document?.content.get(range.start.paragraphId);
-    const control = selectedId && editor.document?.content.get(selectedId);
-    get(".selection-note span").textContent = control ? control.text.slice(0, 200) || "Selected field" : paragraph?.kind === "paragraph" ? range!.start.paragraphId === range!.end.paragraphId ? paragraph.text.slice(range!.start.offset, range!.end.offset) || paragraph.text || "Empty paragraph" : "Multiple paragraphs selected" : "Select content in the document.";
-  }
-  function showFields(): void {
-    get(".section-label").hidden = !["section", "include"].includes(kind); section.disabled = !!get(".section-label").hidden;
-    get(".field-label").hidden = kind === "section"; field.disabled = kind === "section";
-    get(".field-label span").textContent = kind === "repeat" ? "Repeat for each item in" : kind === "if" ? "Show when this value is true or has items" : kind === "image" ? "Image source" : "Data field";
-    get(".format-label").hidden = kind !== "value";
-    get(".currency-label").hidden = kind !== "value" || format.value !== "currency"; currency.disabled = !!get(".currency-label").hidden;
-    get(".image-settings").hidden = kind !== "image"; width.disabled = height.disabled = kind !== "image";
-    get(".scope-label").hidden = !!selectedId; get(".scope-summary").hidden = !selectedId;
-    get(".scope-summary").textContent = `Applies to: ${scope.selectedOptions[0]?.textContent ?? "selected content"}.`;
-    get(".inspector-heading").textContent = `${selectedId ? "Edit" : "Add"} ${fieldKinds[kind].name.toLowerCase()}`;
-    get(".field-description").textContent = fieldKinds[kind].description;
-    get('button[type="submit"]').textContent = selectedId ? "Save changes" : kind === "repeat" ? "Repeat selected content" : kind === "if" ? "Add condition" : "Insert field";
-    get('[data-action="remove"]').hidden = !selectedId;
-    for (const option of scope.options) option.disabled = option.value === "selection" && !["value", "image"].includes(kind);
-    if (scope.selectedOptions[0]?.disabled) scope.value = "paragraph";
-    selectionSummary();
-  }
-  function addField(value: TemplateBinding["kind"]): void {
-    kind = value; selectedId = ""; format.value = "text"; field.value = "";
-    const p = editor.selection && editor.document?.content.get(editor.selection.start.paragraphId);
-    const inTable = p && editor.document?.content.within(p).closest("table").first();
-    scope.value = kind === "repeat" && inTable ? "row" : ["value", "image"].includes(kind) ? "selection" : "paragraph";
-    refreshFields(""); showFields(); showPanel("inspector"); field.focus(); report("");
-  }
-  function editBinding(id: string): void {
-    const control = editor.document?.content.get(id); if (control?.kind !== "contentControl") return;
-    const query = editor.document!.content, paragraphs = query.within(control).paragraphs().all();
-    let content = control.children[0]; while (content?.kind === "contentControl") content = content.children[0];
-    scope.value = content?.kind === "row" ? "row" : content?.kind === "table" ? "table" : paragraphs.length ? "paragraph" : "selection";
-    if (paragraphs.length) editor.select({ start: { paragraphId: paragraphs[0]!.id, offset: 0 }, end: { paragraphId: paragraphs.at(-1)!.id, offset: paragraphs.at(-1)!.text.length } });
-    else {
-      const paragraph = query.within(control).closest("paragraph").first();
-      if (paragraph) {
-        const selected = new Set(query.within(control).runs().map(run => run.id));
-        let offset = 0, start: number | undefined, end = 0;
-        for (const run of query.within(paragraph).runs()) { if (selected.has(run.id)) { start ??= offset; end = offset + run.text.length; } offset += run.text.length; }
-        if (start !== undefined) editor.select({ start: { paragraphId: paragraph.id, offset: start }, end: { paragraphId: paragraph.id, offset: end } });
-        scope.value = "selection";
-      } else {
-        const story = query.within(control).closest("story").first();
-        const first = story && query.within(story).paragraphs().all().find(p => p.source && control.source && p.source.ordinal > control.source.ordinal);
-        if (first) editor.select({ start: { paragraphId: first.id, offset: 0 }, end: { paragraphId: first.id, offset: 0 } });
-      }
-    }
-    let value: TemplateBinding;
-    try { value = JSON.parse(control.tag!.slice(8)); } catch { report("This field could not be read.", true); return; }
-    selectedId = id; kind = value.kind; refreshFields("path" in value && value.path ? JSON.stringify(value.path) : "");
-    if ("name" in value) section.value = value.name;
-    if (value.kind === "image") { width.value = String(value.width); height.value = String(value.height); }
-    if (value.kind === "value") { format.value = value.format?.kind === "date" ? "date" : value.format?.kind === "number" ? value.format.options?.style === "currency" ? "currency" : "number" : "text"; if (value.format?.kind === "number" && value.format.options?.currency) currency.value = value.format.options.currency; }
-    showFields(); showPanel("inspector"); (kind === "section" ? section : field).focus(); report("");
-  }
-  function binding(): TemplateBinding {
-    const path = field.value ? JSON.parse(field.value) as string[] : [];
-    switch (kind) {
-      case "section": return { kind, name: section.value };
-      case "include": return { kind, name: section.value, path };
-      case "repeat": case "if": return { kind, path };
-      case "image": return { kind, path, width: Number(width.value), height: Number(height.value) };
-      default: return { kind: "value", path, ...(format.value === "text" ? {} : { format: format.value === "date" ? { kind: "date" as const } : { kind: "number" as const, ...(format.value === "currency" ? { options: { style: "currency" as const, currency: currency.value } } : {}) } }) };
-    }
-  }
+  const editor = createEditor({ ...options, container: get(".document"), commands: [...options.commands ?? [], ...templateCommands], toolbar: options.toolbar === false ? false : [...(options.toolbar ?? ["save", "pdf", "undo", "redo", "bold", "italic", "underline", "strike", "color", "font", "size", "alignment", "style", "list", "table", "tableTools", "image", "imageTools", "link", "find", "replace", "page", "header", "footer"]).filter(name => !["open", "new"].includes(name)), ...templateCommands.map(command => command.id)], async onChange(editor, change) { fields.refreshBindings(); await options.onChange?.(editor, change); } });
+  const fields = templateFields(root, {
+    element: editor.element,
+    get selection() { return editor.selection; }, get query() { return editor.document?.content; },
+    get sample() { return sample; }, get previewing() { return previewing; },
+    select: value => editor.select(value), execute: command => editor.execute(command),
+  }, action, lifetime.signal);
+  const { report, mode, refreshBindings } = fields;
   function download(bytes: Uint8Array<ArrayBuffer>, name: string): void {
     const url = URL.createObjectURL(new Blob([bytes], { type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" }));
     const link = document.createElement("a"); link.href = url; link.download = name; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
   const api: TemplateEditor = {
     editor, element: host, get previewing() { return previewing; },
-    async open(input, name) { await editor.open(input, name); templateBytes = undefined; previewing = false; selectedId = ""; get(".filename").textContent = name ?? "Untitled template"; mode(); refreshBindings(); report("Template ready. Choose a field to edit it, or add a new field."); },
+    async open(input, name) { await editor.open(input, name); design = undefined; previewing = false; get(".filename").textContent = name ?? "Untitled template"; mode(); refreshBindings(); report("Template ready. Choose a field to edit it, or add a new field."); },
     async preview(value) {
-      const bytes = await api.saveTemplate(), template = await openTemplate(bytes, { ...options.document, signal: lifetime.signal });
-      try { const values = value ?? sample, record = Array.isArray(values) ? values[0] : values; if (record === undefined) throw new Error("Add a sample record before previewing."); const generated = await template.generate(record, { ...(options.locale ? { locale: options.locale } : {}), signal: lifetime.signal }); await editor.open(generated, "generated.docx"); templateBytes = bytes; previewing = true; mode(); report("Preview ready. Changes here affect this generated document only."); }
+      const original = await api.captureTemplate(), template = await openTemplate(original, { ...options.document, signal: lifetime.signal });
+      try {
+        const values = value ?? sample, record = Array.isArray(values) ? values[0] : values;
+        if (record === undefined) throw new Error("Add a sample record before previewing.");
+        const generated = await template.instantiate(record, { ...(options.locale && { locale: options.locale }), signal: lifetime.signal });
+        await editor.open(generated, "generated.docx");
+        design = original; previewing = true; mode(); report("Preview ready. Changes here affect this generated document only.");
+      }
       finally { template.dispose(); }
     },
-    async design() { if (templateBytes && previewing) { await editor.open(templateBytes, "template.docx"); previewing = false; selectedId = ""; mode(); refreshBindings(); report("Template restored. Generated-document edits stay out of the template."); } },
-    async saveTemplate() { return previewing && templateBytes ? templateBytes.slice() : editor.save(); },
-    dispose() { if (disposed) return; disposed = true; lifetime.abort(); editor.dispose(); host.remove(); },
+    async design() { if (design) { await editor.open(design, "template.docx"); design = undefined; previewing = false; mode(); refreshBindings(); report("Template restored. Generated-document edits stay out of the template."); } },
+    async captureTemplate() {
+      if (design) return design;
+      if (!editor.document) throw new Error("Open a template first.");
+      return editor.document.captureModel({ signal: lifetime.signal });
+    },
+    async saveTemplate() {
+      if (!design) return editor.save();
+      const original = await openDocument(design, { ...options.document, signal: lifetime.signal });
+      try { return await original.save(); } finally { original.dispose(); }
+    },
+    dispose() { if (disposed) return; disposed = true; design = undefined; lifetime.abort(); editor.dispose(); host.remove(); },
   };
   async function action(name: string): Promise<void> {
     if (disposed || busy) return;
@@ -222,27 +91,22 @@ button,input,select{font:inherit;color:inherit}button{cursor:pointer;border:1px 
     while (returnFocus?.shadowRoot?.activeElement) returnFocus = returnFocus.shadowRoot.activeElement;
     busy = true; host.setAttribute("aria-busy", "true"); editor.element.inert = true;
     try {
-      if (name === "add" || name === "list") { if (previewing) await api.design(); selectedId = ""; showPanel(name === "add" ? "picker" : "list"); }
+      if (name === "add" || name === "list") { if (previewing) await api.design(); fields.showPanel(name === "add" ? "picker" : "list"); }
       else if (name === "open") {
         const file = document.createElement("input"); file.type = "file"; file.accept = ".docx";
         file.addEventListener("change", () => { if (file.files?.[0]) void api.open(file.files[0], file.files[0].name).catch(error => report(String(error), true)); }, { once: true }); file.click();
-      } else if (name === "new") { await editor.newDocument(); templateBytes = undefined; previewing = false; selectedId = ""; get(".filename").textContent = "Untitled template"; mode(); refreshBindings(); report("Select document content, then add a field."); }
+      } else if (name === "new") { await editor.newDocument(); design = undefined; previewing = false; get(".filename").textContent = "Untitled template"; mode(); refreshBindings(); report("Select document content, then add a field."); }
       else if (name === "bind" || name === "remove") {
-        if (previewing) throw new Error("Return to the template before changing fields.");
-        const control = selectedId && editor.document?.content.get(selectedId);
-        const value: TemplateBinding = name === "remove" && control && control.kind === "contentControl" ? JSON.parse(control.tag!.slice(8)) : binding();
-        const properties = { tag: templateTag(value), title: "name" in value ? `${value.kind}: ${value.name}` : `${value.kind}: ${value.path.join(".")}` };
-        await editor.execute(name === "remove" ? { kind: "contentControl", action: "unwrap", controlId: selectedId } : selectedId ? { kind: "contentControl", action: "update", controlId: selectedId, ...properties } : { kind: "contentControl", action: "wrap", scope: scope.value as "selection" | "paragraph" | "row" | "table", ...properties });
-        selectedId = ""; showPanel("list"); refreshBindings(); report(name === "remove" ? "Field removed. The document content is unchanged." : "Field saved in the template.");
+        await fields.bind(name);
       } else if (name === "data") {
         const result = await editTemplateData(root, sample, lifetime.signal);
-        if (result) { sample = result.value; refreshFields(); refreshDataSummary(); report(previewing ? "Sample values saved. Refresh the preview to see the result." : "Sample values saved."); }
+        if (result) { sample = result.value; fields.refreshFields(); fields.refreshDataSummary(); report(previewing ? "Sample values saved. Refresh the preview to see the result." : "Sample values saved."); }
       } else if (name === "preview") await api.preview();
       else if (name === "design") await api.design();
       else if (name === "save") download(await api.saveTemplate(), "template.docx");
       else if (name === "batch") {
         const values = sample; if (!Array.isArray(values)) throw new TypeError("Add multiple records in Sample values to generate several documents.");
-        const template = await openTemplate(await api.saveTemplate(), { ...options.document, signal: lifetime.signal });
+        const template = await openTemplate(await api.captureTemplate(), { ...options.document, signal: lifetime.signal });
         try { let count = 0; for await (const bytes of template.batch(values, { ...(options.locale ? { locale: options.locale } : {}), signal: lifetime.signal })) download(bytes, `document-${++count}.docx`); report(`Downloaded ${count} documents.`); }
         finally { template.dispose(); }
       }
@@ -254,30 +118,6 @@ button,input,select{font:inherit;color:inherit}button{cursor:pointer;border:1px 
       else if (name === "data" && returnFocus instanceof HTMLElement && returnFocus.isConnected) returnFocus.focus({ preventScroll: true });
     }
   }
-  for (const [key, value] of Object.entries(fieldKinds)) {
-    const button = document.createElement("button"), title = document.createElement("strong"), description = document.createElement("small");
-    button.type = "button"; button.className = "choice"; title.textContent = value.name; description.textContent = value.description; button.append(icon(value.icon), title, description);
-    button.addEventListener("click", () => addField(key as TemplateBinding["kind"]), { signal: lifetime.signal }); get(["section", "include"].includes(key) ? ".reusable" : ".common").append(button);
-  }
-  root.querySelectorAll<HTMLButtonElement>("button[data-action]").forEach(button => button.addEventListener("click", () => { void action(button.dataset.action!); }, { signal: lifetime.signal }));
-  inspector.addEventListener("submit", event => { event.preventDefault(); void action("bind"); }, { signal: lifetime.signal });
-  image.addEventListener("change", () => {
-    const file = image.files?.[0], selected = field.value, targets: { record: Record<string, unknown>; key: string }[] = [];
-    if (file && !["image/png", "image/jpeg"].includes(file.type)) { image.value = ""; report("Choose a PNG or JPEG image.", true); return; }
-    function collectImages(value: unknown, path: string[]): void {
-      if (Array.isArray(value)) { for (const child of value) collectImages(child, []); }
-      else if (value !== null && typeof value === "object" && !isSampleImage(value)) for (const [key, child] of Object.entries(value)) {
-        const childPath = [...path, key];
-        if (child === null || isSampleImage(child)) { if (JSON.stringify(childPath) === selected) targets.push({ record: value as Record<string, unknown>, key }); }
-        else collectImages(child, childPath);
-      }
-    }
-    if (file) collectImages(sample, []);
-    if (file && targets.length) void file.arrayBuffer().then(bytes => { for (const { record, key } of targets) record[key] = { bytes: new Uint8Array(bytes), mediaType: file.type }; image.value = ""; report("Sample image loaded."); }).catch(error => report(String(error), true));
-  }, { signal: lifetime.signal });
-  format.addEventListener("change", showFields, { signal: lifetime.signal });
-  editor.element.addEventListener("pointerup", () => { if (panel === "inspector") requestAnimationFrame(selectionSummary); }, { signal: lifetime.signal });
-  editor.element.addEventListener("keyup", () => { if (panel === "inspector") selectionSummary(); }, { signal: lifetime.signal });
   refreshBindings(); mode(); report("Open a template or start a new document.");
   return api;
 }
