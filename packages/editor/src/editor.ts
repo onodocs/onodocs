@@ -164,8 +164,20 @@ interface Snapshot {
   readonly formatting: TextFormatting;
 }
 
-function selectionIndex(entry: Snapshot, side: "start" | "end"): number {
-  return entry.content.paragraphContext(entry.selection[side].paragraphId)?.ordinal ?? -1;
+function selectedParagraphs(query: Snapshot["content"], { start, end }: DocumentSelection): readonly DocumentParagraph[] {
+  if (start.paragraphId === end.paragraphId) {
+    const paragraph = query.get(start.paragraphId);
+    return paragraph?.kind === "paragraph" ? [paragraph] : [];
+  }
+  const first = query.paragraphContext(start.paragraphId), last = query.paragraphContext(end.paragraphId);
+  return first && last ? query.paragraphs(Math.min(first.ordinal, last.ordinal), Math.max(first.ordinal, last.ordinal) + 1).all() : [];
+}
+
+function survivingParagraph(entry: Snapshot, query: Snapshot["content"], id = entry.selection.start.paragraphId) {
+  const current = query.get(id);
+  if (current?.kind === "paragraph") return current;
+  const index = entry.content.paragraphContext(id)?.ordinal ?? 0;
+  return query.paragraphs(index, index + 1).first() ?? query.paragraphs(-1).first();
 }
 
 function reviewSelection(before: Snapshot["content"], after: Snapshot["content"], range: DocumentSelection): DocumentSelection {
@@ -418,13 +430,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
   const drawingGrids: DocumentAttachment[] = [];
   let showGridlines = false, gridlineSnapshot: ReturnType<BrowserDocument["snapshot"]> | undefined;
   const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-  const paragraphQueries = new WeakMap<BrowserDocument["content"], readonly DocumentParagraph[]>();
-  function paragraphs(): readonly DocumentParagraph[] {
-    const query = requireDocument().snapshot();
-    let values = paragraphQueries.get(query);
-    if (!values) { values = query.paragraphs().all(); paragraphQueries.set(query, values); }
-    return values;
-  }
+  const wordSegmenter = new Intl.Segmenter(undefined, { granularity: "word" });
   const collapsed = (s: DocumentSelection) => s.start.paragraphId === s.end.paragraphId && s.start.offset === s.end.offset;
   const report = (message: string, error = false) => { if (status.textContent !== message) status.textContent = message; status.dataset.error = String(error); };
   let sessionDesign: DefaultDocumentDesign | null | undefined;
@@ -518,10 +524,8 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
   async function event(action: () => Promise<unknown>): Promise<void> { try { await action(); } catch (error) { if (!disposed && !(error instanceof DOMException && error.name === "AbortError")) report(error instanceof Error ? error.message : String(error), true); } finally { if (!disposed && mobileToolsOpen && !root.activeElement) mobileCategory.focus({ preventScroll: true }); } }
   function syncInput(): void {
     if (!doc || !selection || composing) return;
-    const first = doc.content.get(selection.start.paragraphId);
-    if (first?.kind !== "paragraph") return;
-    const all = selection.start.paragraphId === selection.end.paragraphId ? [first] : paragraphs();
-    const values = all.length === 1 ? all : all.slice(all.findIndex(p => p.id === first.id), all.findIndex(p => p.id === selection!.end.paragraphId) + 1);
+    const values = selectedParagraphs(doc.content, selection);
+    if (!values.length) return;
     let offset = 0;
     inputParagraphs = values.map(p => { const value = { id: p.id, start: offset, length: p.text.length }; offset += p.text.length + 1; return value; });
     inputText = values.map(p => p.text).join("\n"); inputStart = selection.start.offset; inputEnd = (inputParagraphs.at(-1)?.start ?? 0) + selection.end.offset;
@@ -841,7 +845,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       resetPointerTools();
       if (target !== active) await present(target);
       else { resetDocumentSelection(); formPanel?.refresh(); }
-      selection = restored ?? paragraphs()[0]?.selection;
+      selection = restored ?? target.content.paragraphs(0, 1).first()?.selection;
       await update.complete(result.operations);
       result.commit();
     } catch (error) {
@@ -885,7 +889,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       }, options.onFormComplete);
       root.append(formPanel.element);
     }
-    const first = paragraphs()[0]; selection = first ? { start: { paragraphId: first.id, offset: 0 }, end: { paragraphId: first.id, offset: 0 } } : undefined;
+    const first = next.content.paragraphs(0, 1).first(); selection = first ? { start: { paragraphId: first.id, offset: 0 }, end: { paragraphId: first.id, offset: 0 } } : undefined;
     const styles = controls.get("style") as HTMLSelectElement | undefined;
     updateZoom();
     if (styles && !options.styles) { styles.replaceChildren(new Option("Default paragraph", "")); for (const style of doc.paragraphStyles()) styles.add(new Option(style.name, style.id)); }
@@ -895,7 +899,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
   }
   async function apply(command: EditorCommand | undefined, update?: () => void | Promise<void>, scroll = true): Promise<import("@onodocs/sdk").DocumentEditResult | import("@onodocs/sdk").DocumentReviewResult | undefined> {
     let change: import("@onodocs/sdk").DocumentEditResult | import("@onodocs/sdk").DocumentReviewResult | undefined;
-    editable(); const previous = await snapshot(), beforeQuery = requireDocument().snapshot();
+    editable(); const previous = await snapshot();
     const edit = command && ("before" in command || "after" in command || "targetId" in command && command.kind !== "field" ||
       command.kind === "table" || command.kind === "batch" || command.kind === "imageProperties" ||
       command.kind === "shapeProperties" || command.kind === "chartProperties" || command.kind === "groupProperties"
@@ -918,23 +922,19 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
         const propertyOnly = (edit: EditorCommand): boolean => edit.kind === "bibliographyStyle" || edit.kind === "bibliographySource" || edit.kind === "page" || edit.kind === "watermark" || edit.kind === "theme" || edit.kind === "documentProperties" || edit.kind === "properties" || edit.kind === "paragraphStyle" || edit.kind === "batch" && edit.commands.every(propertyOnly);
         selectedCells = propertyOnly(command) ? previous.cells : undefined;
         if (propertyOnly(command) || command.kind === "list" || command.kind === "batch" && command.commands.every(edit => edit.kind === "properties" || edit.kind === "list")) {
-          const all = paragraphs(), bibliographyEdit = (edit: EditorCommand): boolean => edit.kind === "bibliographySource" || edit.kind === "bibliographyStyle" || edit.kind === "batch" && edit.commands.some(bibliographyEdit);
-          const before = beforeQuery.paragraphs().all();
-          const ordinaryBefore = before.filter(paragraph => !paragraph.bibliography), ordinaryAfter = all.filter(paragraph => !paragraph.bibliography);
-          const bibliographyBefore = before.filter(paragraph => paragraph.bibliography?.selection.start.paragraphId === paragraph.id), bibliographyAfter = all.filter(paragraph => paragraph.bibliography?.selection.start.paragraphId === paragraph.id);
-          const point = (value: DocumentSelection["start"], index: number) => {
-            let offset = value.offset, target = all[index]!;
-            if (bibliographyEdit(command)) {
-              const paragraph = before[index]!;
-              if (paragraph.bibliography) { const ordinal = bibliographyBefore.findIndex(value => value.id === paragraph.bibliography!.selection.start.paragraphId); target = bibliographyAfter[ordinal] ?? all[0]!; offset = 0; }
-              else { target = ordinaryAfter[ordinaryBefore.indexOf(paragraph)] ?? all[0]!;
-                const oldRuns = beforeQuery.within(paragraph).runs().all(), newRuns = requireDocument().content.within(target).runs().all(), runIndex = oldRuns.findIndex(run => offset >= run.selection.start.offset && offset <= run.selection.end.offset), oldRun = oldRuns[runIndex], newRun = newRuns[runIndex];
-                if (oldRun && newRun) offset = newRun.selection.start.offset + (offset === oldRun.selection.end.offset ? newRun.text.length : Math.min(offset - oldRun.selection.start.offset, newRun.text.length));
-              }
-            }
-            return { paragraphId: target.id, offset: Math.min(offset, target.text.length) };
-          };
-          selection = { start: point(previous.selection.start, selectionIndex(previous, "start")), end: point(previous.selection.end, selectionIndex(previous, "end")) };
+          const bibliographyEdit = (edit: EditorCommand): boolean => edit.kind === "bibliographySource" || edit.kind === "bibliographyStyle" || edit.kind === "batch" && edit.commands.some(bibliographyEdit);
+          selection = previous.selection;
+          if (bibliographyEdit(command)) {
+            const query = requireDocument().content;
+            const mapped = reviewSelection(previous.content, query, previous.selection);
+            const point = (value: DocumentSelection["start"]) => {
+              const source = previous.content.get(value.paragraphId);
+              if (source?.kind !== "paragraph" || !source.bibliography) return value;
+              const start = source.bibliography.selection.start;
+              return survivingParagraph(previous, query, start.paragraphId)?.selection.start ?? result.selection.start;
+            };
+            selection = { start: point(mapped.start), end: point(mapped.end) };
+          }
         }
       }
       const last = command.kind === "batch" ? command.commands.at(-1) : command;
@@ -1219,7 +1219,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       });
       if (!result) return;
       resetDocumentSelection();
-      selection = result.selection ?? paragraphs()[0]?.selection;
+      selection = result.selection ?? document.content.paragraphs(0, 1).first()?.selection;
       formatting = {}; focus(scroll); updateToolbar();
       changed({ history: direction, operations: result.operations });
       await reviewPanel?.refresh();
@@ -1239,10 +1239,20 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     if (selectedDrawing) { const drawing = requireDocument().content.get(selectedDrawing); if (drawing?.kind === "drawing" && (drawing.chart || drawing.shape || drawing.group)) await apply({ kind: drawing.chart ? "chartProperties" : drawing.group ? "groupProperties" : "shapeProperties", drawingId: selectedDrawing, remove: true }); else report("This drawing type cannot be edited yet.", true); return; }
     if (selectedImage) { await apply({ kind: "imageProperties", imageId: selectedImage, remove: true }); return; }
     const range = requireSelection(); if (!collapsed(range)) return replace("");
-    const all = paragraphs(), index = all.findIndex(p => p.id === range.start.paragraphId), p = all[index]!, offset = range.start.offset;
-    if (backward && offset === 0) { if (!index || all[index - 1]!.parent !== p.parent) return; selection = { start: { paragraphId: all[index - 1]!.id, offset: all[index - 1]!.text.length }, end: range.end }; }
-    else if (!backward && offset === p.text.length) { if (index === all.length - 1 || all[index + 1]!.parent !== p.parent) return; selection = { start: range.start, end: { paragraphId: all[index + 1]!.id, offset: 0 } }; }
-    else { const units = word ? new Intl.Segmenter(undefined, { granularity: "word" }) : segmenter, boundaries = [...units.segment(p.text)].map(s => s.index).concat(p.text.length), next = backward ? boundaries.filter(n => n < offset).at(-1) ?? 0 : boundaries.find(n => n > offset) ?? p.text.length; selection = { start: { paragraphId: p.id, offset: backward ? next : offset }, end: { paragraphId: p.id, offset: backward ? offset : next } }; }
+    const query = requireDocument().content, { paragraphId, offset } = range.start;
+    const paragraph = query.get(paragraphId);
+    if (paragraph?.kind !== "paragraph") return;
+    if (backward ? offset === 0 : offset === paragraph.text.length) {
+      const index = query.paragraphContext(paragraphId)!.ordinal + (backward ? -1 : 1);
+      if (index < 0) return;
+      const adjacent = query.paragraphs(index, index + 1).first();
+      if (!adjacent || adjacent.parent !== paragraph.parent) return;
+      selection = backward ? { start: adjacent.selection.end, end: range.end } : { start: range.start, end: adjacent.selection.start };
+    } else {
+      const part = (word ? wordSegmenter : segmenter).segment(paragraph.text).containing(backward ? offset - 1 : offset);
+      if (!part) return;
+      selection = { start: { paragraphId, offset: backward ? part.index : offset }, end: { paragraphId, offset: backward ? offset : part.index + part.segment.length } };
+    }
     await replace("");
   }
   function format(value: TextFormatting): Promise<void> { return enqueue(async () => { editable(); if (selectedCells) { const range = selectedCells; await apply({ kind: "batch", commands: selectedTable().cells.flatMap(cell => requireDocument().content.within(cell).paragraphs().map(paragraph => ({ kind: "format" as const, selection: paragraph.selection, formatting: value }))) }); selectedCells = range; outlineSelection(); formatting = {}; } else if (collapsed(requireSelection())) { formatting = { ...formatting, ...value }; if (value.fontFamily !== undefined) { const { fontTheme, ...rest } = formatting; formatting = rest; } if (value.color !== undefined) { const { colorTheme, ...rest } = formatting; formatting = rest; } focus(); updateToolbar(); } else { await apply({ kind: "format", formatting: value }); formatting = {}; } }); }
@@ -1511,13 +1521,15 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     if (paragraph?.kind !== "paragraph") return;
     let range = selection;
     if (collapsed(range)) {
-      const word = [...new Intl.Segmenter(undefined, { granularity: "word" }).segment(paragraph.text)].find(word => word.isWordLike && word.index <= range.start.offset && word.index + word.segment.length >= range.start.offset);
-      if (!word) return;
+      const words = wordSegmenter.segment(paragraph.text);
+      const previous = words.containing(range.start.offset - 1);
+      const word = previous?.isWordLike ? previous : words.containing(range.start.offset);
+      if (!word?.isWordLike) return;
       range = { start: { paragraphId: paragraph.id, offset: word.index }, end: { paragraphId: paragraph.id, offset: word.index + word.segment.length } };
     }
     const last = doc.content.get(range.end.paragraphId), commands: Extract<DocumentEdit, { kind: "batch" }>["commands"][number][] = [{ kind: "format", selection: range, formatting: sample.formatting }];
     if (range.start.offset === 0 && last?.kind === "paragraph" && range.end.offset === last.text.length) {
-      const all = paragraphs(), start = all.indexOf(paragraph), end = all.indexOf(last), keys = new Set(all.slice(start, end + 1).flatMap(p => Object.keys(p.properties.effective)));
+      const keys = new Set(selectedParagraphs(doc.content, range).flatMap(p => Object.keys(p.properties.effective)));
       for (const key of Object.keys(sample.paragraph)) keys.add(key);
       const properties = Object.fromEntries([...keys].map(key => [key, sample.paragraph[key as keyof ParagraphPropertyPatch] ?? null])) as ParagraphPropertyPatch;
       commands.push({ kind: "properties", selection: range, paragraph: properties });
@@ -1922,8 +1934,8 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     controls.get(name)!.setAttribute("step", "1"); controls.get(name)!.setAttribute("min", name.startsWith("indent") ? "-1584" : "0");
   }
   for (const [name, label, direction] of [["decreaseIndent", "Decrease indent", -1], ["increaseIndent", "Increase indent", 1]] as const) button(name, label, () => {
-    const range = requireSelection(), all = paragraphs(), start = all.findIndex(paragraph => paragraph.id === range.start.paragraphId), end = all.findIndex(paragraph => paragraph.id === range.end.paragraphId);
-    return result.execute({ kind: "batch", commands: all.slice(Math.min(start, end), Math.max(start, end) + 1).map(paragraph => paragraph.list ? { kind: "list", selection: paragraph.selection, level: Math.max(0, Math.min(8, paragraph.list.level + direction)) } : { kind: "properties", selection: paragraph.selection, paragraph: { indentStart: Math.max(0, (paragraph.properties.effective.indentStart ?? 0) + direction * 36) } }) });
+    const selected = selectedParagraphs(requireDocument().content, requireSelection());
+    return result.execute({ kind: "batch", commands: selected.map(paragraph => paragraph.list ? { kind: "list", selection: paragraph.selection, level: Math.max(0, Math.min(8, paragraph.list.level + direction)) } : { kind: "properties", selection: paragraph.selection, paragraph: { indentStart: Math.max(0, (paragraph.properties.effective.indentStart ?? 0) + direction * 36) } }) });
   });
   select("lineSpacing", "Line spacing", [1, 1.15, 1.5, 2, 2.5, 3].map(value => ({ value: String(value), label: String(value) })), value => value === "custom" ? Promise.resolve() : result.execute({ kind: "properties", paragraph: { lineSpacing: { multiple: Number(value) } } }));
   function paintParagraphs(paragraph: ParagraphPropertyPatch): Promise<unknown> {
@@ -2134,8 +2146,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
   });
   button("tabs", "Tab stops", () => {
     const document = requireDocument(), selection = requireSelection(), snapshot = document.snapshot();
-    const all = paragraphs(), first = all.findIndex(p => p.id === selection.start.paragraphId), last = all.findIndex(p => p.id === selection.end.paragraphId);
-    const selected = selectedCells ? selectedTable().cells.flatMap(cell => document.content.within(cell).paragraphs().all()) : all.slice(Math.min(first, last), Math.max(first, last) + 1);
+    const selected = selectedCells ? selectedTable().cells.flatMap(cell => document.content.within(cell).paragraphs().all()) : selectedParagraphs(snapshot, selection);
     let read: () => NonNullable<import("@onodocs/sdk").ParagraphProperties["tabStops"]>;
     const interval = document.content.first()!.defaultTabStop;
     return form("Tab stops", [{ name: "interval", label: "Default spacing (points, whole document)", type: "number", min: "0.05", step: "0.05", value: String(interval) }], async values => {
@@ -2897,13 +2908,14 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     setMobileTools(false); showCitation(root, () => requireDocument().content.first()!.bibliography, value => execute(value), command => result.execute(command), lifetime.signal, focus, { citation: citation.instruction, remove: () => execute(null) });
   });
   button("bibliography:insert", "Bibliography", () => {
-    const paragraph = paragraphs().find(paragraph => paragraph.id === requireSelection().start.paragraphId)!;
+    const paragraph = requireDocument().content.get(requireSelection().start.paragraphId)!;
     let anchor: import("@onodocs/sdk").DocumentElement = paragraph; while (anchor.parent && anchor.parent.kind !== "story") anchor = anchor.parent;
     return form("Insert Bibliography", [{ name: "title", label: "Heading", value: "Bibliography", choices: [{ value: "Bibliography", label: "Bibliography" }, { value: "References", label: "References" }, { value: "Works Cited", label: "Works Cited" }, { value: "", label: "No heading" }] }], values => result.execute({ kind: "bibliography", after: anchor.id, title: values.title! }), undefined, form => { const help = document.createElement("p"); help.textContent = "Includes all document sources. Source and citation-style changes update supported bibliographies automatically."; form.querySelector("h2")!.after(help); });
   });
   for (const remove of [false, true]) button(remove ? "bibliography:remove" : "bibliography:update", remove ? "Remove Bibliography" : "Update Bibliography", async () => {
-    const selected = paragraphs().find(paragraph => paragraph.id === requireSelection().start.paragraphId), fields = paragraphs().filter(paragraph => paragraph.bibliography?.selection.start.paragraphId === paragraph.id);
-    const paragraph = selected?.bibliography ? selected : fields.length === 1 ? fields[0] : undefined;
+    const query = requireDocument().content, selected = query.get(requireSelection().start.paragraphId);
+    const fields = selected?.kind === "paragraph" && selected.bibliography ? [selected] : query.paragraphs().all().filter(paragraph => paragraph.bibliography?.selection.start.paragraphId === paragraph.id);
+    const paragraph = fields.length === 1 ? fields[0] : undefined;
     if (!paragraph) throw new Error("Place the cursor in the bibliography to update.");
     await result.execute({ kind: "bibliography", targetId: paragraph.id, remove });
   });
@@ -3052,8 +3064,9 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     return paragraph && doc!.content.within(paragraph).closest("story").first()?.note;
   }
   function orderedNotes() {
-    const content = requireDocument().content, indices = new Map(content.paragraphs().all().map((paragraph, index) => [paragraph.id, index]));
-    return content.stories().all().filter(story => story.note).sort((a, b) => indices.get(a.note!.reference.start.paragraphId)! - indices.get(b.note!.reference.start.paragraphId)! || a.note!.reference.start.offset - b.note!.reference.start.offset);
+    const content = requireDocument().content;
+    return content.stories().all().flatMap(story => story.note ? [{ story, ordinal: content.paragraphContext(story.note.reference.start.paragraphId)!.ordinal }] : [])
+      .sort((a, b) => a.ordinal - b.ordinal || a.story.note!.reference.start.offset - b.story.note!.reference.start.offset).map(item => item.story);
   }
   function showNote(story: import("@onodocs/sdk").DocumentStory): void {
     const paragraph = requireDocument().content.within(story).paragraphs().first();
@@ -3071,8 +3084,11 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       const content = requireDocument().content, paragraph = selection && content.get(selection.start.paragraphId);
       let index = current && paragraph?.story === kind ? stories.findIndex(story => story.note!.id === current.id) + 1 : 0;
       if (!current && selection && paragraph?.story === "body") {
-        const indices = new Map(content.paragraphs().all().map((paragraph, index) => [paragraph.id, index])), at = indices.get(selection.start.paragraphId)!;
-        index = stories.findIndex(story => indices.get(story.note!.reference.start.paragraphId)! > at || indices.get(story.note!.reference.start.paragraphId) === at && story.note!.reference.start.offset > selection!.start.offset);
+        const at = content.paragraphContext(selection.start.paragraphId)!.ordinal;
+        index = stories.findIndex(story => {
+          const point = story.note!.reference.start, ordinal = content.paragraphContext(point.paragraphId)!.ordinal;
+          return ordinal > at || ordinal === at && point.offset > selection!.start.offset;
+        });
       }
       const story = stories[Math.max(0, index) % stories.length]; if (story) showNote(story);
     });
@@ -3090,22 +3106,27 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       kind.addEventListener("change", () => { const value = settings.find(value => value.kind === kind.value)!; format.value = value.numberFormat; start.value = String(value.start); });
     });
   });
+  function selectedLines(doc: BrowserDocument, range: DocumentSelection | undefined) {
+    if (selectedCells) return selectedTable().cells.flatMap(cell => doc.content.within(cell).paragraphs().map(paragraph => paragraph.text));
+    if (!range || collapsed(range)) return [];
+    return selectedParagraphs(doc.content, range).map(p => p.text.slice(p.id === range.start.paragraphId ? range.start.offset : 0, p.id === range.end.paragraphId ? range.end.offset : p.text.length));
+  }
   button("readAloud", "Read Aloud", async () => {
-    const doc = requireDocument(), all = paragraphs(), range = selection;
-    const selected = selectedCells ? selectedTable().cells.flatMap(cell => doc.content.within(cell).paragraphs().all().map(paragraph => paragraph.text)) : range && !collapsed(range) ? all.slice(all.findIndex(p => p.id === range.start.paragraphId), all.findIndex(p => p.id === range.end.paragraphId) + 1).map(p => p.text.slice(p.id === range.start.paragraphId ? range.start.offset : 0, p.id === range.end.paragraphId ? range.end.offset : p.text.length)) : [];
+    const doc = requireDocument(), range = selection;
+    const selected = selectedLines(doc, range);
     setMobileTools(false); readAloud?.close();
     readAloud = showReadAloud(root, doc.content.paragraphs().all().filter(p => p.story === "body").map(p => p.text), selected, lifetime.signal, focus);
   });
   button("wordCount", "Word count", () => {
-    const doc = requireDocument(), all = paragraphs(), range = selection, selected = !!selectedCells || !!range && !collapsed(range);
-    const selectedParagraphs = selectedCells ? selectedTable().cells.flatMap(cell => doc.content.within(cell).paragraphs().all().map(paragraph => paragraph.text)) : range && !collapsed(range) ? all.slice(all.findIndex(p => p.id === range.start.paragraphId), all.findIndex(p => p.id === range.end.paragraphId) + 1).map(p => p.text.slice(p.id === range.start.paragraphId ? range.start.offset : 0, p.id === range.end.paragraphId ? range.end.offset : p.text.length)) : [];
-    const words = new Intl.Segmenter(undefined, { granularity: "word" });
+    const doc = requireDocument(), range = selection, selected = !!selectedCells || !!range && !collapsed(range);
+    const selectedText = selectedLines(doc, range);
+    let all: readonly DocumentParagraph[] | undefined;
     return form("Word count", [{ name: "scope", label: "Count", value: selected ? "selection" : "document", choices: [{ value: "document", label: "Document body" }, ...(selected ? [{ value: "selection", label: "Selection" }] : [])] }, { name: "notes", label: "Include text boxes, footnotes and endnotes", type: "checkbox", value: "true" }], undefined, undefined, form => {
       const scope = form.elements.namedItem("scope") as HTMLSelectElement, notes = form.elements.namedItem("notes") as HTMLInputElement, table = document.createElement("table"); table.className = "document-statistics"; table.setAttribute("aria-label", "Document statistics"); form.append(table);
       const update = () => {
-        const paragraphs = scope.value === "selection" ? selectedParagraphs : all.filter(p => p.story === "body" || notes.checked && ["textbox", "footnote", "endnote"].includes(p.story ?? "")).map(p => p.text);
+        const paragraphs = scope.value === "selection" ? selectedText : (all ??= doc.content.paragraphs().all()).filter(p => p.story === "body" || notes.checked && ["textbox", "footnote", "endnote"].includes(p.story ?? "")).map(p => p.text);
         const text = paragraphs.join("\n"); let wordCount = 0, characters = 0, withoutSpaces = 0;
-        for (const part of words.segment(text)) if (part.isWordLike) wordCount++;
+        for (const part of wordSegmenter.segment(text)) if (part.isWordLike) wordCount++;
         for (const { segment } of segmenter.segment(text)) if (segment !== "\n" && segment !== "\r") { characters++; if (!/^\s+$/u.test(segment)) withoutSpaces++; }
         const values = [...(layoutMode === "print" ? [[doc.settled ? "Pages in document" : "Pages available so far", doc.pages.length]] : []), ["Words", wordCount], ["Characters (with spaces)", characters], ["Characters (without spaces)", withoutSpaces], ["Paragraphs", paragraphs.length]];
         table.replaceChildren(...values.map(([name, value]) => { const row = document.createElement("tr"), label = document.createElement("th"), count = document.createElement("td"); label.scope = "row"; label.textContent = String(name); count.textContent = Number(value).toLocaleString(); row.append(label, count); return row; })); notes.disabled = scope.value === "selection";
@@ -3587,7 +3608,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       journal ??= new sdk.JournalHistory<EditorMode>();
       journal.record(action, mode);
       resetDocumentSelection();
-      selection = paragraphs()[Math.max(0, Math.min(selectionIndex(previous, "start"), paragraphs().length - 1))]?.selection;
+      selection = survivingParagraph(previous, requireDocument().content)?.selection;
       focus(operation?.scroll); updateToolbar();
       changed({ operations: action.operations });
       await reviewPanel?.refresh();
@@ -3605,7 +3626,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
         await restoreSnapshot(previous, operation?.scroll);
         throw error;
       }
-      const all = paragraphs(), paragraph = all[Math.min(selectionIndex(previous, "start"), all.length - 1)];
+      const paragraph = survivingParagraph(previous, requireDocument().content);
       if (paragraph) { const caret = { paragraphId: paragraph.id, offset: Math.min(previous.selection.start.offset, paragraph.text.length) }; selection = { start: caret, end: caret }; }
       actions.commit(previous); focus(operation?.scroll); updateToolbar(); changed({ review: command, ...(options.onTransaction && { operations: actions.operations }) }); await reviewPanel?.refresh();
       return change;
