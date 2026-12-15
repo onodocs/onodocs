@@ -115,8 +115,7 @@ export interface EditorSynchronization {
   readonly checkpoint?: import("@onodocs/sdk/collaboration").CollaborationCheckpoint;
   readonly allowedModes?: readonly EditorMode[];
 }
-export interface EditorCellSelection { readonly tableId: string; readonly rowIndex: number; readonly columnIndex: number; readonly rowCount: number; readonly columnCount: number; }
-type StoredCellSelection = Omit<EditorCellSelection, "tableId"> & Readonly<{ tableIndex: number }>;
+export type EditorCellSelection = Readonly<import("@onodocs/sdk").CellRange>;
 
 export interface WordEditor {
   readonly reviewDisplay: "accepted" | "markup" | "original";
@@ -154,10 +153,10 @@ export interface WordEditor {
 interface Snapshot {
   readonly document: BrowserDocument;
   readonly state: BrowserDocumentState;
-  readonly imageIndex?: number;
-  readonly drawingIndex?: number;
+  readonly imageId: string | undefined;
+  readonly drawingId: string | undefined;
   readonly ribbon: string;
-  readonly cells: StoredCellSelection | undefined;
+  readonly cells: EditorCellSelection | undefined;
   readonly restoreState: (() => void) | undefined;
   readonly mode: EditorMode;
   readonly content: ReturnType<BrowserDocument["snapshot"]>;
@@ -377,7 +376,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
   let selectedDrawing: string | undefined;
   let selectionPane: ReturnType<typeof createSelectionPane> | undefined;
   let headerFooterSectionIndex: number | undefined;
-  let selectedCells: StoredCellSelection | undefined;
+  let selectedCells: EditorCellSelection | undefined;
   let reviewDisplay: "accepted" | "markup" | "original" = options.document?.revisionView ?? "accepted", reviewComments = options.document?.commentDisplay === "markers", explicitReviewDisplay = !!options.review;
   let reviewFilter: import("@onodocs/sdk").ReviewFilter = { ...options.document?.reviewFilter };
   let reviewPanel: ReturnType<typeof createReviewPanel> | undefined;
@@ -711,8 +710,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     retainedDocuments.set(owner, (retainedDocuments.get(owner) ?? 0) + 1);
     return {
       document: owner, state, mode, ribbon: activeRibbon,
-      ...(selectedDrawing ? { drawingIndex: content.descendants().all().filter(element => element.kind === "drawing").findIndex(element => element.id === selectedDrawing) } : {}),
-      ...(selectedImage ? { imageIndex: content.images().all().findIndex(image => image.id === selectedImage) } : {}),
+      drawingId: selectedDrawing, imageId: selectedImage,
       cells: selectedCells, restoreState: options.captureHistory?.(),
       content,
       selection: range, formatting: { ...formatting },
@@ -899,8 +897,6 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       ? command : { ...command, selection: requireSelection() }) as DocumentEdit | undefined;
     const actions = await transaction();
     async function applyCommand(command: EditorCommand) {
-      const drawingIndex = selectedDrawing ? requireDocument().content.descendants().all().filter(element => element.kind === "drawing").findIndex(element => element.id === selectedDrawing) : -1;
-      const imageIndex = selectedImage ? requireDocument().content.images().all().findIndex(image => image.id === selectedImage) : -1;
       const review = options.review ? await requireDocument().readReview() : undefined;
       if (review?.tracking && command.kind !== "replace" && command.kind !== "format") throw new Error("Stop tracking before changing document structure.");
       if (review?.tracking && command.kind === "format") {
@@ -944,9 +940,9 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       }
       if (command.kind === "replace" || command.kind === "paste" || command.kind === "pasteTable") formatting = {};
       const visualPropertiesOnly = command.kind === "batch" && command.commands.every(edit => (edit.kind === "chartProperties" || edit.kind === "imageProperties" || edit.kind === "shapeProperties" || edit.kind === "groupProperties") && !edit.remove);
-      selectedDrawing = ((command.kind === "chartProperties" || command.kind === "shapeProperties" || command.kind === "groupProperties") && !command.remove || visualPropertiesOnly) ? requireDocument().content.descendants().all().filter(element => element.kind === "drawing")[drawingIndex]?.id : undefined;
+      selectedDrawing = ((command.kind === "chartProperties" || command.kind === "shapeProperties" || command.kind === "groupProperties") && !command.remove || visualPropertiesOnly) ? previous.drawingId : undefined;
       if ((command.kind === "shapeGroup" || command.kind === "chart" || command.kind === "shape" || command.kind === "group") && selection) selectedDrawing = requireDocument().content.within(requireDocument().content.get(selection.start.paragraphId)!).descendants().all().find(element => element.kind === "drawing")?.id;
-      selectedImage = (command.kind === "imageProperties" && !command.remove || visualPropertiesOnly) ? requireDocument().content.images().at(imageIndex)?.id : undefined;
+      selectedImage = (command.kind === "imageProperties" && !command.remove || visualPropertiesOnly) ? previous.imageId : undefined;
     }
     try {
       if (command) await applyCommand(command);
@@ -1209,7 +1205,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       await present(entry.document);
     } else { formPanel?.refresh(); await reviewPanel?.refresh(); }
     selection = reviewSelection(entry.content, entry.document.snapshot(), entry.selection);
-    formatting = entry.formatting; entry.restoreState?.(); focus(scroll); selectedCells = entry.cells; selectedDrawing = entry.drawingIndex === undefined ? undefined : requireDocument().content.descendants().all().filter(element => element.kind === "drawing")[entry.drawingIndex]?.id; selectedImage = entry.imageIndex === undefined ? undefined : requireDocument().content.images().at(entry.imageIndex)?.id; outlineSelection();
+    formatting = entry.formatting; entry.restoreState?.(); focus(scroll); selectedCells = entry.cells; selectedDrawing = entry.drawingId; selectedImage = entry.imageId; outlineSelection();
   }
   async function history(direction: "undo" | "redo", signal?: AbortSignal, scroll = true): Promise<void> {
     if (journal) {
@@ -1320,11 +1316,11 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
         if (table) result.selectCells({ tableId: table.id, rowIndex: 0, columnIndex: 0, rowCount: grid.rows, columnCount: grid.columns });
         return;
       }
-      const { table, row, cell } = selectedTable(), tableIndex = requireDocument().content.tables().all().indexOf(table);
+      const { table, row, cell } = selectedTable();
       const rowIndex = selectedCells?.rowIndex ?? table.rows.indexOf(row), columnIndex = selectedCells?.columnIndex ?? cell.columnIndex;
       if (selectedCells && (selectedCells.rowCount !== 1 || selectedCells.columnCount !== 1) && (selectedCells.rowCount !== grid.rows || selectedCells.columnCount !== grid.columns)) throw new Error("Select a rectangle matching the copied cells, or place the cursor in its starting cell.");
       await apply({ kind: "table", action: "pasteCells", tableId: table.id, rowIndex, columnIndex, content: grid });
-      result.selectCells({ tableId: requireDocument().content.tables().at(tableIndex)!.id, rowIndex, columnIndex, rowCount: grid.rows, columnCount: grid.columns });
+      result.selectCells({ tableId: table.id, rowIndex, columnIndex, rowCount: grid.rows, columnCount: grid.columns });
       return;
     }
     const content = clipboard.html ? readClipboard(clipboard.html) : clipboard.image ? { paragraphs: [{ runs: [{ text: "", image: await readImageFile(clipboard.image, imageInsertionWidth()) }] }], convertedObjects: false } : undefined;
@@ -2203,7 +2199,8 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
   function selectedTable() {
     const document = requireDocument(), paragraph = document.content.get(requireSelection().start.paragraphId);
     if (!paragraph) throw new RangeError("Place the cursor in a table cell.");
-    const table = selectedCells ? document.content.tables().at(selectedCells.tableIndex)! : document.content.within(paragraph).closest("table").one();
+    const table = selectedCells ? document.content.get(selectedCells.tableId) : document.content.within(paragraph).closest("table").one();
+    if (table?.kind !== "table") throw new RangeError("Select cells in a current table.");
     const row = selectedCells ? table.rows[selectedCells.rowIndex]! : document.content.within(paragraph).closest("row").one();
     const cell = selectedCells ? row.cells.find(cell => cell.columnIndex === selectedCells!.columnIndex)! : document.content.within(paragraph).closest("cell").one();
     const range = selectedCells ?? cell.mergedRange;
@@ -2722,7 +2719,6 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     const document = requireDocument(), object = !insert && selectedDrawing ? document.content.get(selectedDrawing) : undefined;
     if (!insert && (object?.kind !== "drawing" || !object.shape?.textBox)) return Promise.resolve();
     const story = object?.kind === "drawing" && object.shape?.textBox ? document.content.get(object.shape.textBox.storyId) : undefined, current = story ? document.content.within(story).runs().first()?.properties.effective : undefined;
-    const drawingIndex = object ? document.content.descendants().all().filter(element => element.kind === "drawing").findIndex(element => element.id === object.id) : -1;
     const target = insert ? requireSelection().end.paragraphId : undefined;
     return form(insert ? "Insert WordArt" : "WordArt Styles", [
       { name: "preset", label: "Style", value: insert ? "blue-shadow" : "custom", choices: [{ value: "custom", label: "Custom" }, ...wordArtStyles] },
@@ -2740,7 +2736,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       } else {
         const paragraphs = document.content.within(story!).paragraphs().all();
         await result.execute({ kind: "batch", commands: paragraphs.map(paragraph => ({ kind: "format", selection: paragraph.selection, formatting })) });
-        const drawing = requireDocument().content.descendants().all().filter(element => element.kind === "drawing")[drawingIndex];
+        const drawing = requireDocument().content.get(object!.id);
         selectedDrawing = drawing?.id; const anchor = drawing && requireDocument().content.within(drawing).closest("paragraph").first(); if (anchor) selection = { start: anchor.selection.start, end: anchor.selection.start }; focus(); outlineSelection(); updateToolbar();
       }
       selectRibbon("Shape Format");
@@ -3462,7 +3458,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     if (options?.ifUnchangedSince && requireDocument().snapshot() !== options.ifUnchangedSince || options?.mode && mode !== options.mode) throw new Error("The document or mode changed. Read the target again.");
   }
   const result: WordEditor = {
-    get cellSelection() { if (!selectedCells || !doc) return undefined; const { tableIndex, ...range } = selectedCells; const table = doc.content.tables().at(tableIndex); return table ? { tableId: table.id, ...range } : undefined; },
+    get cellSelection() { return doc && selectedCells; },
     selectCells(value) {
       const document = requireDocument(), table = document.content.get(value.tableId);
       if (table?.kind !== "table") throw new RangeError("Cell selection requires a current table.");
@@ -3473,7 +3469,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       const cell = rows[0]!.cells.find(cell => cell.columnIndex === columnIndex)!, paragraph = cell.children.find((block): block is DocumentParagraph => block.kind === "paragraph") ?? document.content.within(cell).paragraphs().first();
       if (!paragraph) throw new RangeError("The selection has no editable paragraph.");
       const caret = { paragraphId: paragraph.id, offset: 0 }; selection = { start: caret, end: caret }; focus(); selectedDrawing = undefined; selectedImage = undefined;
-      selectedCells = { tableIndex: document.content.tables().all().indexOf(table), rowIndex, columnIndex, rowCount, columnCount }; outlineSelection(); updateToolbar(); report(`${rowCount} rows × ${columnCount} columns selected.`);
+      selectedCells = { tableId: table.id, rowIndex, columnIndex, rowCount, columnCount }; outlineSelection(); updateToolbar(); report(`${rowCount} rows × ${columnCount} columns selected.`);
     },
     get view() { return activeView(); },
     synchronize(load) {
