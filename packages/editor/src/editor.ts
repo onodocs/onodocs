@@ -869,7 +869,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     canvas?.dispose(); splitView = undefined; secondaryActive = false; const previous = doc; doc = next; if (previous && !retainedDocuments.has(previous)) previous.dispose();
     panelDocument = {
       content: next.content, snapshot: next.snapshot, paragraphStyles: next.paragraphStyles, readReview: next.readReview,
-      get geometry() { return next.geometry; }, get pages() { return next.pages; },
+      get geometry() { return next.geometry; }, get pages() { return next.pages; }, get pageSequence() { return next.pageSequence; },
     };
     canvas = loading ?? mountCanvas(doc);
     if (splitEnabled) { mountSplit(); secondaryActive = wasSecondary; requestAnimationFrame(() => { if (!disposed && splitEnabled) { splitPages.scrollTop = splitScroll; preview.scrollTop = primaryScroll; } }); }
@@ -1164,7 +1164,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
         if (!document || !view || e.buttons || (e.target as Element).closest("button,input,textarea,select,a")) { surface.removeAttribute("title"); return; }
         const location = view.fromClient({ x: e.clientX, y: e.clientY });
         if (!location) { surface.removeAttribute("title"); return; }
-        const page = await document.pages[location.pageIndex]!.load(lifetime.signal);
+        const page = await document.pageSequence.get(location.pageIndex)!.load(lifetime.signal);
         if (sequence !== linkHoverSequence || doc !== document || (surface === splitPages ? splitView : canvas?.view) !== view) return;
         const link = [...page.hitRegions].reverse().find(region => region.kind !== "comment" && location.point.x >= region.rectangle.x && location.point.x <= region.rectangle.x + region.rectangle.width && location.point.y >= region.rectangle.y && location.point.y <= region.rectangle.y + region.rectangle.height);
         if (link?.kind === "externalHyperlink") surface.title = link.tooltip || link.target;
@@ -1181,7 +1181,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     const document = doc, view = activeView()!, location = view.fromClient({ x: e.clientX, y: e.clientY });
     if (!location) return;
     event(async () => {
-      const page = await document.pages[location.pageIndex]!.load(lifetime.signal);
+      const page = await document.pageSequence.get(location.pageIndex)!.load(lifetime.signal);
       if (doc !== document || activeView() !== view) return;
       const link = [...page.hitRegions].reverse().find(region => region.kind !== "comment" && location.point.x >= region.rectangle.x && location.point.x <= region.rectangle.x + region.rectangle.width && location.point.y >= region.rectangle.y && location.point.y <= region.rectangle.y + region.rectangle.height);
       if (link?.kind === "internalHyperlink") {
@@ -1945,7 +1945,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     if (!canvas?.view || !doc) return;
     for (const [view, viewport] of [[canvas.view, preview], [splitView, splitPages]] as const) {
       if (!view) continue;
-      const page = doc.pages[view.visiblePages[0] ?? 0];
+      const page = doc.pageSequence.get(view.visiblePages[0] ?? 0);
       if (!page) continue;
       viewport.style.maxWidth = "";
       const height = Math.max(100, splitEnabled ? viewport.clientHeight - 16 : pageMovement === "horizontal" ? Math.min(window.innerHeight - Math.max(0, viewport.getBoundingClientRect().top) - 24, parseFloat(getComputedStyle(viewport).maxHeight)) - 18 : window.innerHeight - toolbar.getBoundingClientRect().height - Math.max(0, toolbar.getBoundingClientRect().top) - 48);
@@ -1954,7 +1954,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       if (pagesAcross > 1) viewport.style.maxWidth = `${Math.ceil(size.width / 15 * factor * pagesAcross + 16 * (pagesAcross - 1)) + 2}px`;
       view.setZoom(layoutMode === "web" ? typeof zoom === "number" ? zoom : 1 : layoutMode === "draft" && zoom === "fit-page" ? "fit-width" : zoom === "fit-page" ? factor : zoom);
     }
-    const zoomControl = controls.get("zoom"), page = doc.pages[canvas.view.visiblePages[0] ?? 0];
+    const zoomControl = controls.get("zoom"), page = doc.pageSequence.get(canvas.view.visiblePages[0] ?? 0);
     if (zoomControl && page) zoomControl.value = String(Math.round(typeof zoom === "number" ? zoom * 100 : (canvas.view.toClient(canvas.view.visiblePages[0] ?? 0, { x: page.size.width, y: 0 }).x - canvas.view.toClient(canvas.view.visiblePages[0] ?? 0, { x: 0, y: 0 }).x) / (page.size.width / 15) * 100));
     if (layoutMode === "web" && doc.layoutView.mode === "web" && doc.layoutView.width !== continuousWidth()) scheduleContinuousReflow();
   }
@@ -2028,7 +2028,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       if (disposed) { reference.dispose(); return; }
       removeSplit(); comparison?.dispose(); pageMovement = "vertical"; pagesAcross = 1; zoom = "fit-width"; host.removeAttribute("data-horizontal"); activeView()?.setPageMovement("vertical");
       const pages = {
-        get pages() { return reference.pages; }, get disposed() { return reference.disposed; }, get complete() { return reference.complete; },
+        get pages() { return reference.pages; }, get pageSequence() { return reference.pageSequence; }, get disposed() { return reference.disposed; }, get complete() { return reference.complete; },
         requestPage: reference.requestPage, ...(reference.subscribe && { subscribe: reference.subscribe }), dispose: reference.dispose,
       };
       comparison = createComparison(root, host, preview, pages, file.name, () => panelDocument && activeView() ? { document: panelDocument, view: activeView()! } : undefined, () => { comparison?.dispose(); comparison = undefined; updateScrollClearance(); updateZoom(); updateToolbar(); }, updateToolbar);
@@ -2869,7 +2869,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
   ], values => {
     const document = requireDocument(), body = document.content.stories().where({ story: "body" }).one(), first = body.children.find(value => ["paragraph", "table", "contentControl"].includes(value.kind));
     if (!first) throw new Error("This document has no body content to insert before.");
-    const theme = document.content.first()?.theme, page = document.pages[0], margins = document.content.sections().first()?.properties.authored.margins, styles = document.paragraphStyles().all(), style = (styles.find(value => value.isDefault) ?? styles.find(value => value.id === "Normal"))?.id;
+    const theme = document.content.first()?.theme, page = document.pageSequence.get(0), margins = document.content.sections().first()?.properties.authored.margins, styles = document.paragraphStyles().all(), style = (styles.find(value => value.isDefault) ?? styles.find(value => value.id === "Normal"))?.id;
     return result.execute({ kind: "insert", before: first.id, paragraphs: coverPageParagraphs(values, style, theme?.fonts?.heading ?? "Calibri", theme?.fonts?.body ?? "Calibri", theme?.colors?.accent1 ?? "#4472C4", document.content.first()?.backgroundColor ?? "#FFFFFF", Math.max(0, (page ? page.size.height / 20 : 792) - (margins?.top ?? 72) - (margins?.bottom ?? 72))) });
   }, undefined, form => {
     form.classList.add("cover-page-form"); form.querySelector<HTMLInputElement>('[name="title"]')!.required = true;
@@ -3128,7 +3128,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
         const text = paragraphs.join("\n"); let wordCount = 0, characters = 0, withoutSpaces = 0;
         for (const part of wordSegmenter.segment(text)) if (part.isWordLike) wordCount++;
         for (const { segment } of segmenter.segment(text)) if (segment !== "\n" && segment !== "\r") { characters++; if (!/^\s+$/u.test(segment)) withoutSpaces++; }
-        const values = [...(layoutMode === "print" ? [[doc.settled ? "Pages in document" : "Pages available so far", doc.pages.length]] : []), ["Words", wordCount], ["Characters (with spaces)", characters], ["Characters (without spaces)", withoutSpaces], ["Paragraphs", paragraphs.length]];
+        const values = [...(layoutMode === "print" ? [[doc.settled ? "Pages in document" : "Pages available so far", doc.pageSequence.length]] : []), ["Words", wordCount], ["Characters (with spaces)", characters], ["Characters (without spaces)", withoutSpaces], ["Paragraphs", paragraphs.length]];
         table.replaceChildren(...values.map(([name, value]) => { const row = document.createElement("tr"), label = document.createElement("th"), count = document.createElement("td"); label.scope = "row"; label.textContent = String(name); count.textContent = Number(value).toLocaleString(); row.append(label, count); return row; })); notes.disabled = scope.value === "selection";
       };
       scope.addEventListener("change", update); notes.addEventListener("change", update); update();

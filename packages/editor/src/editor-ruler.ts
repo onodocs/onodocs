@@ -10,16 +10,16 @@ export function createRuler(parent: HTMLElement, current: () => EditorDocument |
   let frame = 0, previous = "", dragging = false, restoreFocus: string | undefined;
   function update(): void {
     if (element.hidden || dragging) return;
-    const document = current(), canvas = view(); if (!document?.pages.length || !canvas) return;
-    let first = 0, last = document.pages.length - 1;
+    const document = current(), canvas = view(); if (!document?.pageSequence.length || !canvas) return;
+    let first = 0, last = document.pageSequence.length - 1;
     const top = element.getBoundingClientRect().bottom, left = canvas.element.parentElement!.getBoundingClientRect().left;
-    while (first < last) { const middle = (first + last) >>> 1, page = document.pages[middle]!; if (canvas.pageMovement === "horizontal" ? canvas.toClient(middle, { x: page.size.width, y: 0 }).x <= left : canvas.toClient(middle, { x: 0, y: page.size.height }).y <= top) first = middle + 1; else last = middle; }
+    while (first < last) { const middle = (first + last) >>> 1, page = document.pageSequence.get(middle)!; if (canvas.pageMovement === "horizontal" ? canvas.toClient(middle, { x: page.size.width, y: 0 }).x <= left : canvas.toClient(middle, { x: 0, y: page.size.height }).y <= top) first = middle + 1; else last = middle; }
     const selection = editing.selection(), paragraph = selection && document.content.get(selection.start.paragraphId);
     const frames = paragraph?.kind === "paragraph" ? document.geometry.paragraphFrames(paragraph) : [];
     const offset = paragraph?.kind === "paragraph" ? Math.min(selection!.start.offset, Math.max(0, paragraph.text.length - 1)) : 0;
     const text = paragraph?.kind === "paragraph" && paragraph.text.length ? document.geometry.fragments(document.content.range({ start: { paragraphId: paragraph.id, offset }, end: { paragraphId: paragraph.id, offset: offset + 1 } })).find(fragment => fragment.pageIndex === first) : undefined;
     const selectedFrame = frames.find(value => text && value.pageIndex === text.pageIndex && text.bounds.y >= value.bounds.y - 1 && text.bounds.y < value.bounds.y + value.bounds.height) ?? frames.find(fragment => fragment.pageIndex === first);
-    const page = document.pages[first]!, start = canvas.toClient(first, { x: 0, y: 0 }), end = canvas.toClient(first, { x: page.size.width, y: 0 }), width = end.x - start.x;
+    const page = document.pageSequence.get(first)!, start = canvas.toClient(first, { x: 0, y: 0 }), end = canvas.toClient(first, { x: page.size.width, y: 0 }), width = end.x - start.x;
     scale.style.left = `${start.x - element.getBoundingClientRect().left}px`; scale.style.width = `${width}px`;
     markers.style.left = scale.style.left; markers.style.width = scale.style.width;
     const focused = markers.contains(element.getRootNode() instanceof ShadowRoot ? (element.getRootNode() as ShadowRoot).activeElement : window.document.activeElement) ? markers.querySelector(":focus")?.getAttribute("data-marker") : undefined;

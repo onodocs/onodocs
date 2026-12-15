@@ -14,7 +14,7 @@ export function arrangeObjects(document: EditorDocument, ids: readonly string[],
   const first = objects[0]!;
   if (objects.some(object => object.fragment.pageIndex !== first.fragment.pageIndex || object.element.story !== first.element.story || document.content.within(object.element).closest("story").first()?.id !== document.content.within(first.element).closest("story").first()?.id)) throw new Error("Arrange objects on the same page and in the same document story.");
   const storyId = document.content.within(first.element).closest("story").first()?.id;
-  const page = document.pages[first.fragment.pageIndex]!, margins = document.content.sections().all().find(section => section.index === first.paragraph.sectionIndex || section.headersFooters.some(slot => slot.storyId === storyId))?.properties.authored.margins;
+  const page = document.pageSequence.get(first.fragment.pageIndex)!, margins = document.content.sections().all().find(section => section.index === first.paragraph.sectionIndex || section.headersFooters.some(slot => slot.storyId === storyId))?.properties.authored.margins;
   for (const [axis, size, action] of [["x", "width", horizontal], ["y", "height", vertical]] as const) {
     if (action === "unchanged") continue;
     const start = relative === "selection" ? objects.reduce((minimum, object) => Math.min(minimum, object.fragment.bounds[axis] / 20), Infinity) : relative === "margin" ? margins?.[axis === "x" ? "left" : "top"] ?? 72 : 0;

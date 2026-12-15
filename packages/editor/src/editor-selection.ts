@@ -17,13 +17,13 @@ export function createSelectionPane(current: () => EditorDocument, view: () => D
   const included = new Set<string>();
   let snapshot: ReturnType<EditorDocument["snapshot"]> | undefined, page = -1;
   function currentPage(): number {
-    const canvas = view(), pages = current().pages;
+    const canvas = view(), pages = current().pageSequence;
     if (!canvas || !pages.length) return 0;
     const top = viewportTop() + 1, left = canvas.element.parentElement!.getBoundingClientRect().left + 1;
     let first = 0, last = pages.length - 1;
     while (first < last) {
       const middle = (first + last) >>> 1;
-      if (canvas.pageMovement === "horizontal" ? canvas.toClient(middle, { x: pages[middle]!.size.width, y: 0 }).x <= left : canvas.toClient(middle, { x: 0, y: pages[middle]!.size.height }).y <= top) first = middle + 1;
+      if (canvas.pageMovement === "horizontal" ? canvas.toClient(middle, { x: pages.get(middle)!.size.width, y: 0 }).x <= left : canvas.toClient(middle, { x: 0, y: pages.get(middle)!.size.height }).y <= top) first = middle + 1;
       else last = middle;
     }
     return first;

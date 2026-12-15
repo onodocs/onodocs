@@ -1,5 +1,5 @@
 import type { DocumentGeometry, DocumentParagraphStyle, DocumentQuery, DocumentReview, DocumentSelection, QueryResults } from "@onodocs/sdk";
-import type { PageSource } from "@onodocs/sdk/browser";
+import type { DocumentSource, PageSource } from "@onodocs/sdk/browser";
 
 export type EditorMode = "view" | "edit" | "review" | "form";
 
@@ -7,6 +7,7 @@ export interface EditorDocument {
   readonly content: DocumentQuery<"document">;
   readonly geometry: DocumentGeometry;
   readonly pages: readonly PageSource[];
+  readonly pageSequence: NonNullable<DocumentSource["pageSequence"]>;
   snapshot(): DocumentQuery<"document">;
   paragraphStyles(): QueryResults<DocumentParagraphStyle>;
   readReview(options: { readonly signal: AbortSignal }): Promise<DocumentReview>;
