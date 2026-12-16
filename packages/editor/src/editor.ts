@@ -355,8 +355,19 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
   let comparison: ReturnType<typeof createComparison> | undefined;
   let splitView: DocumentView | undefined, splitEnabled = false, secondaryActive = false, splitRatio = .5;
   function activeView(): DocumentView | undefined { return secondaryActive && splitView ? splitView : canvas?.view; }
+  let stopDisplay: (() => void) | undefined, deferredScroll: boolean | undefined;
+  function displaySelection(scroll: boolean): void {
+    if (!selection || !doc) return;
+    deferredScroll = doc.displayCurrent ? undefined : scroll;
+    if (doc.displayCurrent) activeView()?.setSelection(selection, scroll);
+  }
   function selectionChanged(next: DocumentSelection | undefined): void {
     if (pending && !navigating || composing) return;
+    if (next && doc && !doc.displayCurrent) {
+      next = doc.resolveDisplaySelection(next);
+      if (!next) return;
+      deferredScroll = false;
+    }
     if (JSON.stringify(next) === JSON.stringify(selection)) return;
     formatting = {}; selectedCells = undefined; selectedDrawing = undefined; selectedImage = undefined;
     selection = next; syncInput(); outlineSelection(); updateToolbar();
@@ -365,10 +376,10 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     if (secondaryActive === secondary || secondary && !splitView || composing) return;
     secondaryActive = secondary;
     const view = activeView(); if (!view) return;
-    view.element.append(input); selection = view.selection ?? selection;
+    view.element.append(input); selection = view.selection && doc ? doc.resolveDisplaySelection(view.selection) ?? selection : selection;
     formatting = {}; selectedCells = undefined; selectedDrawing = undefined; selectedImage = undefined; syncInput();
     marksSnapshot = mergeSnapshot = drawingGridSnapshot = gridlineSnapshot = undefined;
-    if (selection) view.setSelection(selection, false);
+    displaySelection(false);
     outlineSelection(); updateToolbar();
   }
   function mountSplit(): void {
@@ -532,13 +543,13 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     if (input.value !== inputText) input.value = inputText;
     input.setSelectionRange(inputStart, inputEnd);
   }
-  function focus(scroll = true): void { const view = activeView(); if (view && input.parentElement !== view.element) view.element.append(input); if (selection) activeView()?.setSelection(selection, scroll && !mobileToolsOpen); syncInput(); if (mode === "edit" && !mobileToolsOpen) input.focus({ preventScroll: true }); }
+  function focus(scroll = true): void { const view = activeView(); if (view && input.parentElement !== view.element) view.element.append(input); displaySelection(scroll && !mobileToolsOpen); syncInput(); if (mode === "edit" && !mobileToolsOpen) input.focus({ preventScroll: true }); }
   function selectInput(): void {
     if (pending || composing || !selection || !inputParagraphs.length || input.value !== inputText || input.selectionStart === inputStart && input.selectionEnd === inputEnd) return;
     const position = (offset: number) => { const p = inputParagraphs.find(p => offset <= p.start + p.length) ?? inputParagraphs.at(-1)!; return { paragraphId: p.id, offset: Math.min(p.length, Math.max(0, offset - p.start)) }; };
     inputStart = input.selectionStart; inputEnd = input.selectionEnd;
     selection = { start: position(inputStart), end: position(inputEnd) }; formatting = {}; selectedDrawing = undefined; selectedImage = undefined; selectedCells = undefined;
-    activeView()?.setSelection(selection); outlineSelection(); updateToolbar();
+    displaySelection(true); outlineSelection(); updateToolbar();
   }
   input.addEventListener("select", selectInput);
   input.addEventListener("beforeinput", selectInput);
@@ -802,7 +813,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       }
       outlineSelection(); updateToolbar();
       if (mode === previousMode) await reviewPanel?.refresh(); else await reviewPanel?.setMode();
-      if (selection) activeView()?.setSelection(selection, false);
+      displaySelection(false);
       syncInput();
       if (editingText && mode === "edit" && !root.activeElement && document.activeElement === document.body) input.focus({ preventScroll: true });
     };
@@ -866,12 +877,20 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     resetDocumentSelection();
     if (!explicitReviewDisplay) reviewDisplay = next.semantic.revisionView;
     const splitScroll = splitPages.scrollTop, primaryScroll = preview.scrollTop, wasSecondary = secondaryActive, editing = root.activeElement === input;
+    stopDisplay?.(); deferredScroll = undefined;
     canvas?.dispose(); splitView = undefined; secondaryActive = false; const previous = doc; doc = next; if (previous && !retainedDocuments.has(previous)) previous.dispose();
     panelDocument = {
       content: next.content, snapshot: next.snapshot, paragraphStyles: next.paragraphStyles, readReview: next.readReview,
       get geometry() { return next.geometry; }, get pages() { return next.pages; }, get pageSequence() { return next.pageSequence; },
     };
     canvas = loading ?? mountCanvas(doc);
+    if (options.document?.interactive) stopDisplay = next.subscribe?.(reason => {
+      if (disposed || next.disposed || doc !== next || reason !== "reflow" || !next.displayCurrent) return;
+      if (deferredScroll !== undefined) displaySelection(deferredScroll);
+      marksSnapshot = mergeSnapshot = drawingGridSnapshot = gridlineSnapshot = undefined;
+      outlineSelection(!next.settled);
+      if (showGridlines || showMarks || showMergeFields || showDrawingGrid || showRuler) updateTextTools();
+    });
     if (splitEnabled) { mountSplit(); secondaryActive = wasSecondary; requestAnimationFrame(() => { if (!disposed && splitEnabled) { splitPages.scrollTop = splitScroll; preview.scrollTop = primaryScroll; } }); }
     if (editing && mode === "edit" && !root.activeElement && document.activeElement === document.body) {
       const view = activeView();
@@ -951,7 +970,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       await restoreSnapshot(previous, scroll);
       throw error;
     }
-    const typingText = options.document?.interactive && command?.kind === "replace" && !command.text.includes("\n");
+    const typingText = options.document?.interactive && command?.kind === "replace";
     if (typingText) updateTextTools();
     outlineSelection(command?.kind === "replace");
     actions.commit(previous);
@@ -995,7 +1014,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     for (const outline of objectOutlines.splice(0)) outline.dispose();
     const paragraph = doc?.content.get(selection?.start.paragraphId ?? "");
     const target = selectedImage || selectedDrawing ? doc?.content.get((selectedImage ?? selectedDrawing)!) : paragraph && doc!.content.within(paragraph).closest("table").first();
-    if (!target || !activeView()) return;
+    if (!target || !activeView() || !doc?.displayCurrent) return;
     if (typingText && options.document?.interactive && target.kind === "table" && !selectedCells && !paintingBorders) {
       resizeTimer = setTimeout(() => { if (!disposed && doc) outlineSelection(); }, 180);
       return;
@@ -1239,7 +1258,13 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     if (selectedDrawing) { const drawing = requireDocument().content.get(selectedDrawing); if (drawing?.kind === "drawing" && (drawing.chart || drawing.shape || drawing.group)) await apply({ kind: drawing.chart ? "chartProperties" : drawing.group ? "groupProperties" : "shapeProperties", drawingId: selectedDrawing, remove: true }); else report("This drawing type cannot be edited yet.", true); return; }
     if (selectedImage) { await apply({ kind: "imageProperties", imageId: selectedImage, remove: true }); return; }
     const range = requireSelection(); if (!collapsed(range)) return replace("");
-    const query = requireDocument().content, { paragraphId, offset } = range.start;
+    const point = adjacentPoint(range.start, backward, word);
+    if (!point) return;
+    selection = backward ? { start: point, end: range.end } : { start: range.start, end: point };
+    await replace("");
+  }
+  function adjacentPoint({ paragraphId, offset }: DocumentSelection["start"], backward: boolean, word: boolean) {
+    const query = requireDocument().content;
     const paragraph = query.get(paragraphId);
     if (paragraph?.kind !== "paragraph") return;
     if (backward ? offset === 0 : offset === paragraph.text.length) {
@@ -1247,13 +1272,12 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       if (index < 0) return;
       const adjacent = query.paragraphs(index, index + 1).first();
       if (!adjacent || adjacent.parent !== paragraph.parent) return;
-      selection = backward ? { start: adjacent.selection.end, end: range.end } : { start: range.start, end: adjacent.selection.start };
+      return backward ? adjacent.selection.end : adjacent.selection.start;
     } else {
       const part = (word ? wordSegmenter : segmenter).segment(paragraph.text).containing(backward ? offset - 1 : offset);
       if (!part) return;
-      selection = { start: { paragraphId, offset: backward ? part.index : offset }, end: { paragraphId, offset: backward ? offset : part.index + part.segment.length } };
+      return { paragraphId, offset: backward ? part.index : part.index + part.segment.length };
     }
-    await replace("");
   }
   function format(value: TextFormatting): Promise<void> { return enqueue(async () => { editable(); if (selectedCells) { const range = selectedCells; await apply({ kind: "batch", commands: selectedTable().cells.flatMap(cell => requireDocument().content.within(cell).paragraphs().map(paragraph => ({ kind: "format" as const, selection: paragraph.selection, formatting: value }))) }); selectedCells = range; outlineSelection(); formatting = {}; } else if (collapsed(requireSelection())) { formatting = { ...formatting, ...value }; if (value.fontFamily !== undefined) { const { fontTheme, ...rest } = formatting; formatting = rest; } if (value.color !== undefined) { const { colorTheme, ...rest } = formatting; formatting = rest; } focus(); updateToolbar(); } else { await apply({ kind: "format", formatting: value }); formatting = {}; } }); }
   input.addEventListener("beforeinput", e => { if (mode !== "edit") { e.preventDefault(); return; } if (e.isComposing || composing) return; e.preventDefault(); if (e.inputType === "insertText") { if (typing) typing.text += e.data ?? ""; else { const batch = { text: e.data ?? "" }; const task = enqueue(async () => { if (typing === batch) typing = undefined; await replace(batch.text); }); typing = batch; event(() => task); } return; } event(() => enqueue(async () => { if ( e.inputType === "insertReplacementText") await replace(e.data ?? ""); else if (e.inputType === "insertParagraph") await replace("\n"); else if (e.inputType === "insertLineBreak") await replace("\n", false); else if (e.inputType.startsWith("delete")) await remove(e.inputType.includes("Backward"), e.inputType.includes("Word")); else if (e.inputType === "historyUndo") await history("undo"); else if (e.inputType === "historyRedo") await history("redo"); })); });
@@ -1451,6 +1475,28 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       e.preventDefault(); e.stopImmediatePropagation();
       const next = new KeyboardEvent("keydown", { key: e.key, code: e.code, ctrlKey: e.ctrlKey, metaKey: e.metaKey, shiftKey: e.shiftKey, altKey: e.altKey, bubbles: true, cancelable: true });
       event(() => enqueue(async () => { navigating = true; try { input.dispatchEvent(next); } finally { navigating = false; } }));
+      return;
+    }
+    if (doc && !doc.displayCurrent && selection && !e.altKey && (command && key === "a" || ["Home", "End", "ArrowLeft", "ArrowRight"].includes(e.key))) {
+      e.preventDefault(); e.stopImmediatePropagation();
+      const left = e.key === "ArrowLeft" || e.key === "Home", edge = left ? selection.start : selection.end;
+      let point: DocumentSelection["start"] | undefined;
+      if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+        point = !e.shiftKey && !collapsed(selection) ? edge : adjacentPoint(edge, left, command);
+      } else if (command) {
+        const context = doc.content.paragraphContext(edge.paragraphId), story = context && doc.content.get(context.storyId);
+        if (!story) return;
+        const scope = doc.content.within(story);
+        const start = scope.paragraphs(0, 1).first()?.selection.start, end = scope.paragraphs(-1).first()?.selection.end;
+        if (key === "a") { if (start && end) result.select({ start, end }); return; }
+        point = left ? start : end;
+      } else {
+        const paragraph = doc.content.get(edge.paragraphId);
+        if (paragraph?.kind !== "paragraph") return;
+        const offset = left ? paragraph.text.slice(0, edge.offset).lastIndexOf("\n") + 1 : paragraph.text.indexOf("\n", edge.offset);
+        point = { paragraphId: edge.paragraphId, offset: offset < 0 ? paragraph.text.length : offset };
+      }
+      if (point) result.select(e.shiftKey ? left ? { start: point, end: selection.end } : { start: selection.start, end: point } : { start: point, end: point });
       return;
     }
     if (command && ["b", "i", "u"].includes(key)) { e.preventDefault(); const property = ({ b: "bold", i: "italic", u: "underline" } as const)[key as "b" | "i" | "u"]; event(() => format({ [property]: !currentFormatting()[property] })); }
@@ -3139,7 +3185,11 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
   async function editHeaderFooter(kind: "header" | "footer", variant: "default" | "first" | "even", index: number): Promise<void> {
     if (layoutMode !== "print") await changeLayout("print");
     headerFooterSectionIndex = index;
-    const doc = requireDocument(), slot = doc.content.sections().all().find(section => section.index === index)?.headersFooters.find(value => value.kind === kind && value.variant === variant), story = slot?.storyId && doc.content.get(slot.storyId);
+    const doc = requireDocument();
+    // Only the choice between in-page editing and the hidden variant form needs geometry.
+    await doc.whenDisplayed();
+    if (doc !== result.document) return;
+    const slot = doc.content.sections().all().find(section => section.index === index)?.headersFooters.find(value => value.kind === kind && value.variant === variant), story = slot?.storyId && doc.content.get(slot.storyId);
     const paragraph = story && doc.content.within(story).paragraphs().first();
     if (!paragraph) throw new Error("This header/footer has no editable paragraph.");
     if (!doc.geometry.fragments(paragraph).length) {
@@ -3659,7 +3709,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       if (formPanel) await formPanel.flush();
       return (await enqueue(async () => ({ result: requireDocument().pdf({ onFieldStatus: fieldNotice }) }))).result;
     },
-    dispose() { if (disposed) return; disposed = true; if (localClipboard?.key === clipboardKey) localClipboard = undefined; cancelAnimationFrame(textFrame); opening?.abort(); outlineView?.dispose(); comparison?.dispose(); selectionPane?.dispose(); lifetime.abort(); toolbarSize.disconnect(); editorSize.disconnect(); continuousSize.disconnect(); clearTimeout(reflowTimer); canvas?.dispose(); doc?.dispose(); clearHistory(undo); clearHistory(redo); host.remove(); },
+    dispose() { if (disposed) return; disposed = true; if (localClipboard?.key === clipboardKey) localClipboard = undefined; cancelAnimationFrame(textFrame); opening?.abort(); outlineView?.dispose(); comparison?.dispose(); selectionPane?.dispose(); lifetime.abort(); toolbarSize.disconnect(); editorSize.disconnect(); continuousSize.disconnect(); clearTimeout(reflowTimer); stopDisplay?.(); canvas?.dispose(); doc?.dispose(); clearHistory(undo); clearHistory(redo); host.remove(); },
   };
   if (options.review) {
     const { history, identity } = options.review, { signal } = lifetime;
