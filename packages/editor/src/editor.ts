@@ -294,6 +294,11 @@ dialog{border:1px solid #d7dce2;border-radius:10px;padding:24px;width:380px;max-
 
 :host(:not([data-compact])) .ribbon-panel .labeled-field:has([data-command="zoom"])>span{width:auto;order:1}
 :host(:not([data-compact])) .ribbon-panel .labeled-field input[data-command="zoom"]{width:68px}
+footer:has(.opening:not([hidden])){position:sticky;bottom:0;z-index:6;display:flex;align-items:center;gap:14px;overflow:hidden}
+footer:has(.opening:not([hidden]))::before{content:"";position:absolute;inset:0 auto auto 0;height:2px;width:35%;background:var(--onodocs-accent,#b43829);animation:opening 1.65s ease-in-out infinite alternate}
+@keyframes opening{to{transform:translateX(186%)}}
+@media(prefers-reduced-motion:reduce){footer:has(.opening:not([hidden]))::before{animation:none;width:100%}}
+.opening{white-space:nowrap;font-variant-numeric:tabular-nums}.opening+span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
 :host(:not([data-compact])) .ribbon-panel button.zoom-step{width:28px;font-size:18px}
 :host(:not([data-compact])) .ribbon-panel .labeled-field:has([data-command="zoom"]){gap:3px;margin-right:3px}
@@ -303,7 +308,10 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
   toolbar.setAttribute("aria-label", "Document tools"); toolbar.setAttribute("part", "toolbar");
   preview.setAttribute("aria-label", "Word document"); preview.setAttribute("part", "pages");
   input.setAttribute("aria-label", "Document text"); input.setAttribute("aria-multiline", "true"); input.spellcheck = false; input.autocomplete = "off";
-  status.setAttribute("role", "status"); status.setAttribute("part", "status");
+  status.setAttribute("part", "status");
+  const progress = document.createElement("span"), message = document.createElement("span");
+  progress.className = "opening"; progress.hidden = true;
+  progress.setAttribute("role", "status"); message.setAttribute("role", "status"); status.append(progress, message);
   const sidebar = document.createElement("slot"); sidebar.name = "sidebar"; sidebar.style.display = "contents";
   const splitPane = document.createElement("section"), splitHandle = document.createElement("div"), splitPages = document.createElement("div"), splitClose = document.createElement("button");
   splitPane.className = "split-pane"; splitPane.hidden = true; splitPane.setAttribute("aria-label", "Second document pane"); splitPages.className = "split-pages"; splitPages.tabIndex = 0;
@@ -384,7 +392,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
   }
   function mountSplit(): void {
     splitPane.hidden = false; host.setAttribute("data-split", "");
-    splitView = canvas!.mount(splitPages, { zoom: zoom === "fit-page" ? "fit-width" : zoom, input, title: "Second document view", onVisiblePagesChange: refreshTableHandles, onSelectionChange: next => { if (secondaryActive) selectionChanged(next); } });
+    splitView = canvas!.mount(splitPages, { zoom: zoom === "fit-page" ? "fit-width" : zoom, input, title: "Second document view", onVisiblePagesChange: visiblePagesChanged, onSelectionChange: next => { if (secondaryActive) selectionChanged(next); } });
   }
   function removeSplit(): void {
     if (!splitEnabled) return;
@@ -443,7 +451,15 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
   const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
   const wordSegmenter = new Intl.Segmenter(undefined, { granularity: "word" });
   const collapsed = (s: DocumentSelection) => s.start.paragraphId === s.end.paragraphId && s.start.offset === s.end.offset;
-  const report = (message: string, error = false) => { if (status.textContent !== message) status.textContent = message; status.dataset.error = String(error); };
+  const report = (text: string, error = false) => { if (message.textContent !== text) message.textContent = text; status.dataset.error = String(error); };
+  function updateOpening() {
+    if (!opening || progress.hidden || !doc || doc.disposed) return;
+    const count = doc.pageSequence.length, page = (activeView()?.visiblePages[0] ?? 0) + 1;
+    const label = doc.complete ? "Finalizing layout…" : "Opening document…";
+    const text = count ? `Page ${Math.min(page, count)} of ${count}${doc.settled ? "" : "+"} · ${label}` : label;
+    if (progress.textContent !== text) progress.textContent = text;
+  }
+  function visiblePagesChanged() { refreshTableHandles(); updateOpening(); }
   let sessionDesign: DefaultDocumentDesign | null | undefined;
   const defaultDesignStorageKey = options.defaultFormattingStorageKey ?? "onodocs.editor.default-formatting";
   async function newDocumentModel(signal: AbortSignal) {
@@ -768,7 +784,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     await present(next, loading);
   }
   function mountCanvas(source: Parameters<typeof createDocument>[0]): CanvasDocument {
-    return createDocument(source, { container: preview, viewOptions: { pageMovement, zoom: zoom === "fit-page" ? "fit-width" : zoom, input, onVisiblePagesChange: refreshTableHandles, onSelectionChange: next => { if (!secondaryActive) selectionChanged(next); } } });
+    return createDocument(source, { container: preview, viewOptions: { pageMovement, zoom: zoom === "fit-page" ? "fit-width" : zoom, input, onVisiblePagesChange: visiblePagesChanged, onSelectionChange: next => { if (!secondaryActive) selectionChanged(next); } } });
   }
   async function synchronize(load: Parameters<WordEditor["synchronize"]>[0]) {
     const active = doc;
@@ -886,6 +902,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     canvas = loading ?? mountCanvas(doc);
     if (options.document?.interactive) stopDisplay = next.subscribe?.(reason => {
       if (disposed || next.disposed || doc !== next || reason !== "reflow" || !next.displayCurrent) return;
+      updateOpening();
       if (deferredScroll !== undefined) displaySelection(deferredScroll);
       marksSnapshot = mergeSnapshot = drawingGridSnapshot = gridlineSnapshot = undefined;
       outlineSelection(!next.settled);
@@ -3590,20 +3607,27 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       opening?.abort();
       const controller = new AbortController(); opening = controller;
       const signal = operation?.signal ? AbortSignal.any([controller.signal, operation.signal]) : controller.signal;
-      report("Opening document…");
       const interactive = options.document?.interactive;
+      if (interactive) {
+        report(""); progress.textContent = "Opening document…"; progress.hidden = false;
+      } else report("Opening document…");
       if (interactive) {
         const checkpoint = operation?.operations?.length || operation?.identities
           ? { operations: operation.operations ?? [], ...(operation.identities && { identities: operation.identities }) } : undefined;
+        let admitted: BrowserDocument | undefined;
         const activate = async (next: BrowserDocument) => {
           await enqueue(async () => {
             checkOperation(operation); signal.throwIfAborted();
             await present(next);
+            admitted = next; updateOpening();
             filename = name; clearHistory(undo); clearHistory(redo); journal?.clear(); formatting = {}; focus(operation?.scroll);
           }, true, signal);
           signal.throwIfAborted();
         };
-        return prepare(bytes, signal, undefined, {
+        return prepare(bytes, signal, event => {
+          options.document?.onProgress?.(event);
+          if (opening === controller && event.stage === "complete" && admitted === doc) updateOpening();
+        }, {
           ...interactive,
           ...(checkpoint && { checkpoint }),
           progressive: !formDefinition && interactive.progressive !== false,
@@ -3617,7 +3641,11 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
         }).catch(error => {
           if (!disposed && !signal.aborted) { report(error instanceof Error ? error.message : String(error), true); options.onError?.(error); }
           throw error;
-        }).finally(() => { if (opening === controller) opening = undefined; });
+        }).finally(() => {
+          if (opening !== controller) return;
+          opening = undefined; progress.hidden = true; progress.textContent = "";
+          if (signal.aborted && !disposed) report("Opening cancelled.");
+        });
       }
       return enqueue(async () => {
         try {
