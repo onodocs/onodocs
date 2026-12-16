@@ -77,9 +77,10 @@ export async function openCollaborativeEditor(options: CollaborativeEditorOption
     writes = operation.catch(() => { state = "offline"; if (ready && !disposed) render(); });
     return operation;
   }
-  function durable(committed: readonly JournalStep[] = []) {
+  // Spec: spec/features/document-collaboration.md#delivery-and-recovery
+  function persistAttempt() {
     const draft = { identity: shared.identity, revision: base, ...(attempted && { attempted }), pending: pending.slice() };
-    return persist(() => options.recovery.advance(draft, committed));
+    return persist(() => options.recovery.advance(draft, []));
   }
   const host = document.createElement("section"), status = document.createElement("p"), members = document.createElement("p"), actions = document.createElement("div"), editorHost = document.createElement("div");
   host.className = "onodocs-collaboration"; status.setAttribute("role", "status"); members.setAttribute("aria-label", "People in this document");
@@ -157,6 +158,7 @@ export async function openCollaborativeEditor(options: CollaborativeEditorOption
     if (disposed) return;
     try {
       let request: CollaborationRequest | undefined;
+      let persisted: Promise<void> | undefined;
       await editor.synchronize(async () => {
         const send = replace || state !== "conflict" && state !== "forbidden";
         if (replace || send && !attempted && pending.length) {
@@ -168,9 +170,10 @@ export async function openCollaborativeEditor(options: CollaborativeEditorOption
         }
         const mutation = send ? attempted : undefined, caret = selection();
         request = { session, revision: mutation?.base ?? base, ...(caret && { selection: caret }), ...(mutation && { mutation }) };
-        if (mutation) await durable();
+        if (mutation) persisted = persistAttempt();
         return;
       });
+      if (persisted) await persisted;
       if (!request || disposed) return;
       const outgoing = request.mutation;
       const reply = await options.exchange(request, AbortSignal.any([lifetime.signal, AbortSignal.timeout(15000)]));
