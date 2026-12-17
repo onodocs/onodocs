@@ -117,7 +117,19 @@ export interface EditorSynchronization {
 }
 export type EditorCellSelection = Readonly<import("@onodocs/sdk").CellRange>;
 
+export interface EditorToolbar {
+  /** Replace the ribbon (including its keyboard focus target), or restore it with null. */
+  setHost(element: HTMLElement | null): void;
+  subscribe(listener: () => void): () => void;
+  /** Disabled or unavailable tools return undefined. Other tools report a toggle state or field value. */
+  value(id: string): string | boolean | undefined;
+  choices(id: string): readonly Readonly<{ value: string; label: string }>[];
+  run(id: string, value?: string): Promise<void>;
+}
+
 export interface WordEditor {
+  readonly toolbar: EditorToolbar;
+  focus(): void;
   readonly reviewDisplay: "accepted" | "markup" | "original";
   readonly reviewFilter: import("@onodocs/sdk").ReviewFilter;
   setReviewDisplay(display: "accepted" | "markup" | "original", comments?: boolean, filter?: import("@onodocs/sdk").ReviewFilter): Promise<void>;
@@ -306,7 +318,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
 `;
   const toolbar = document.createElement("nav"), preview = document.createElement("main"), input = document.createElement("textarea"), status = document.createElement("footer");
   toolbar.setAttribute("aria-label", "Document tools"); toolbar.setAttribute("part", "toolbar");
-  preview.setAttribute("aria-label", "Word document"); preview.setAttribute("part", "pages");
+  preview.tabIndex = -1; preview.setAttribute("aria-label", "Word document"); preview.setAttribute("part", "pages");
   input.setAttribute("aria-label", "Document text"); input.setAttribute("aria-multiline", "true"); input.spellcheck = false; input.autocomplete = "off";
   status.setAttribute("part", "status");
   const progress = document.createElement("span"), message = document.createElement("span");
@@ -581,7 +593,27 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       if (host.hasAttribute("data-review-open")) void event(async () => reviewPanel?.refresh());
     });
   }
+  const toolListeners = new Set<() => void>();
+  let toolbarHost: HTMLElement | null = null;
+  function toolbarKey(event: KeyboardEvent): void {
+    if (event.defaultPrevented || event.isComposing || event.key !== "F6" && event.key !== "Escape") return;
+    event.preventDefault();
+    result.focus();
+  }
+  function setToolbarHost(element: HTMLElement | null): void {
+    toolbarHost?.removeEventListener("keydown", toolbarKey);
+    toolbarHost = element;
+    toolbarHost?.addEventListener("keydown", toolbarKey);
+    const focused = toolbar.contains(root.activeElement);
+    toolbar.hidden = !!element || !toolbar.children.length;
+    setMobileTools(false);
+    if (focused && mode === "edit") focus(false);
+  }
   function updateToolbar(): void {
+    refreshTools();
+    for (const listener of toolListeners) listener();
+  }
+  function refreshTools(): void {
     if (mode !== "edit") paintingBorders = false;
     controls.get("table:borderPainter")?.setAttribute("aria-pressed", String(paintingBorders === "paint"));
     controls.get("table:eraser")?.setAttribute("aria-pressed", String(paintingBorders === "erase"));
@@ -722,7 +754,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     const format = currentFormatting();
     for (const name of ["bold", "italic", "underline", "strike"] as const) controls.get(name)?.setAttribute("aria-pressed", String(!!format[name]));
     for (const alignment of ["subscript", "superscript"]) controls.get(alignment)?.setAttribute("aria-pressed", String(format.verticalAlignment === alignment));
-    const values = { font: format.fontFamily ?? options.document?.defaultFont ?? "Calibri", size: String(format.fontSize ?? 11), color: format.color ?? "#000000", alignment: paragraph?.kind === "paragraph" ? paragraph.alignment : "left", style: paragraph?.kind === "paragraph" ? paragraph.styleId ?? "" : "", list: paragraph?.kind === "paragraph" && paragraph.list ? paragraph.list.kind === "bullet" ? "bullet" : "decimal" : "" };
+    const values = { highlight: format.highlight ?? "none", font: format.fontFamily ?? options.document?.defaultFont ?? "Calibri", size: String(format.fontSize ?? 11), color: format.color ?? "#000000", alignment: paragraph?.kind === "paragraph" ? paragraph.alignment : "left", style: paragraph?.kind === "paragraph" ? paragraph.styleId ?? "" : "", list: paragraph?.kind === "paragraph" && paragraph.list ? paragraph.list.kind === "bullet" ? "bullet" : "decimal" : "" };
     for (const [name, value] of Object.entries(values)) { const control = controls.get(name); if (control && root.activeElement !== control) { if ((name === "font" || name === "style" && !options.styles) && control instanceof HTMLSelectElement && ![...control.options].some(o => o.value === value)) control.add(new Option(value)); control.value = value; } }
     for (const name of ["alignment", "list", "lineSpacing"]) { const control = controls.get(name); if (control instanceof HTMLSelectElement) updateRibbonSelect(control); }
     const gallery = controls.get("styleGallery");
@@ -1562,13 +1594,18 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       e.preventDefault();
       if (toolbar.contains(root.activeElement)) { setMobileTools(false); focus(); }
       else if (focusView) exitFocus.focus({ preventScroll: true });
+      else if (toolbarHost) toolbarHost.focus({ preventScroll: true });
       else if (compact && !toolbar.hidden) mobileToolsToggle.focus({ preventScroll: true });
       else if (ribbonTabs.size) ribbonTabs.get(activeRibbon)?.button.focus();
       else [...controls.values()].find(control => !control.disabled && !control.closest("[hidden]"))?.focus();
     }
   });
   toolbar.addEventListener("mousedown", e => { if ((e.target as Element).closest("button")) e.preventDefault(); });
-  function button(name: string, label: string, action: () => Promise<unknown>): void { const control = document.createElement("button"); control.type = "button"; control.textContent = label; control.addEventListener("click", () => event(action)); controls.set(name, control); }
+  const toolActions = new Map<string, (value: string) => Promise<unknown>>();
+  function button(name: string, label: string, action: () => Promise<unknown>): void {
+    const control = document.createElement("button"); control.type = "button"; control.textContent = label;
+    control.addEventListener("click", () => event(action)); controls.set(name, control); toolActions.set(name, action);
+  }
   button("formatPainter", "Format Painter", async () => {
     if (painter) { painter = undefined; updateToolbar(); report("Format Painter canceled."); return; }
     const source = requireSelection(), paragraph = requireDocument().content.get(source.start.paragraphId);
@@ -1663,8 +1700,8 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     try { await result.execute({ kind: "changeCase", letterCase: value as "upper" | "lower" | "title" | "sentence" | "toggle" }); }
     finally { controls.get("changeCase")!.value = ""; }
   });
-  function select(name: string, label: string, choices: readonly Readonly<{ value: string; label: string }>[], action: (value: string) => Promise<unknown>): void { const control = document.createElement("select"); control.setAttribute("aria-label", label); for (const choice of choices) control.add(new Option(choice.label, choice.value)); control.addEventListener("change", () => event(() => action(control.value))); controls.set(name, control); }
-  function field(name: string, label: string, type: string, value: string, action: (value: string) => Promise<unknown>): void { const control = document.createElement("input"); control.type = type; control.value = value; control.setAttribute("aria-label", label); if (type === "number") { control.min = "0.5"; control.step = "0.5"; } control.addEventListener("change", () => event(() => action(control.value))); controls.set(name, control); }
+  function select(name: string, label: string, choices: readonly Readonly<{ value: string; label: string }>[], action: (value: string) => Promise<unknown>): void { const control = document.createElement("select"); control.setAttribute("aria-label", label); for (const choice of choices) control.add(new Option(choice.label, choice.value)); control.addEventListener("change", () => event(() => action(control.value))); controls.set(name, control); toolActions.set(name, action); }
+  function field(name: string, label: string, type: string, value: string, action: (value: string) => Promise<unknown>): void { const control = document.createElement("input"); control.type = type; control.value = value; control.setAttribute("aria-label", label); if (type === "number") { control.min = "0.5"; control.step = "0.5"; } control.addEventListener("change", () => event(() => action(control.value))); controls.set(name, control); toolActions.set(name, action); }
   function form(title: string, fields: readonly Readonly<{ name: string; label: string; value?: string; type?: string; step?: string; min?: string; max?: string; choices?: readonly Readonly<{ value: string; label: string }>[] }>[], submit: ((values: Readonly<Record<string, string>>) => Promise<unknown>) | undefined, remove?: (() => Promise<unknown>) | Readonly<{ label: string; execute: () => Promise<unknown> }>, configure?: (form: HTMLFormElement) => void): Promise<void> {
     setMobileTools(false);
     const dialog = document.createElement("dialog"), form = document.createElement("form"), heading = document.createElement("h2"); heading.textContent = title; dialog.setAttribute("aria-label", title); form.append(heading); if (fields.length > 6) form.className = "wide-form";
@@ -3558,7 +3595,47 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     options?.signal?.throwIfAborted();
     if (options?.ifUnchangedSince && requireDocument().snapshot() !== options.ifUnchangedSince || options?.mode && mode !== options.mode) throw new Error("The document or mode changed. Read the target again.");
   }
+  function availableTool(id: string) {
+    const control = controls.get(id);
+    if (!disposed && enabledTools.has(id) && toolActions.has(id) && control && !control.hidden && !control.disabled) return control;
+  }
   const result: WordEditor = {
+    focus() {
+      if (disposed || !doc) return;
+      if (mode === "edit") focus(false);
+      else preview.focus({ preventScroll: true });
+    },
+    toolbar: {
+      setHost(element) { if (!disposed) setToolbarHost(element); },
+      subscribe(listener) { toolListeners.add(listener); return () => toolListeners.delete(listener); },
+      value(id) {
+        const control = availableTool(id);
+        if (!control) return undefined;
+        return control instanceof HTMLButtonElement && id !== "highlight" ? control.ariaPressed === "true" : control.value;
+      },
+      choices(id) {
+        const control = availableTool(id);
+        return control instanceof HTMLSelectElement ? Array.from(control.options, item => ({ value: item.value, label: item.label })) : [];
+      },
+      async run(id, value) {
+        const control = availableTool(id);
+        if (!control) throw new Error("This tool is not available.");
+        if (id === "highlight" && value !== undefined) {
+          if (value !== "none" && !Object.hasOwn(textHighlightColors, value)) throw new Error("Choose a highlight color.");
+          return format({ highlight: value as NonNullable<TextFormatting["highlight"]> });
+        }
+        if (control instanceof HTMLButtonElement) {
+          await toolActions.get(id)!("");
+          return;
+        }
+        if (value === undefined || control instanceof HTMLSelectElement && !Array.from(control.options).some(option => option.value === value)) throw new Error("Choose an available tool value.");
+        const previous = control.value;
+        control.value = value;
+        try { await toolActions.get(id)!(control.value); }
+        catch (error) { control.value = previous; throw error; }
+        finally { if (!disposed) for (const listener of toolListeners) listener(); }
+      },
+    },
     get cellSelection() { return doc && selectedCells; },
     selectCells(value) {
       const document = requireDocument(), table = document.content.get(value.tableId);
@@ -3737,7 +3814,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       if (formPanel) await formPanel.flush();
       return (await enqueue(async () => ({ result: requireDocument().pdf({ onFieldStatus: fieldNotice }) }))).result;
     },
-    dispose() { if (disposed) return; disposed = true; if (localClipboard?.key === clipboardKey) localClipboard = undefined; cancelAnimationFrame(textFrame); opening?.abort(); outlineView?.dispose(); comparison?.dispose(); selectionPane?.dispose(); lifetime.abort(); toolbarSize.disconnect(); editorSize.disconnect(); continuousSize.disconnect(); clearTimeout(reflowTimer); stopDisplay?.(); canvas?.dispose(); doc?.dispose(); clearHistory(undo); clearHistory(redo); host.remove(); },
+    dispose() { if (disposed) return; disposed = true; toolbarHost?.removeEventListener("keydown", toolbarKey); toolbarHost = null; toolListeners.clear(); if (localClipboard?.key === clipboardKey) localClipboard = undefined; cancelAnimationFrame(textFrame); opening?.abort(); outlineView?.dispose(); comparison?.dispose(); selectionPane?.dispose(); lifetime.abort(); toolbarSize.disconnect(); editorSize.disconnect(); continuousSize.disconnect(); clearTimeout(reflowTimer); stopDisplay?.(); canvas?.dispose(); doc?.dispose(); clearHistory(undo); clearHistory(redo); host.remove(); },
   };
   if (options.review) {
     const { history, identity } = options.review, { signal } = lifetime;
