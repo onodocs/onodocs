@@ -40,7 +40,7 @@ For React editing, copy `examples/application/Editor.jsx` and its sibling `mount
 
 ## Shared editing
 
-The [collaboration example](../examples/document-collaboration/) includes a local Node.js service and browser application. Use Node.js 24 LTS or newer and install Chrome for server rendering. Start it from the repository root:
+The [collaboration example](../examples/document-collaboration/) includes a local Node.js service and browser application. Use Node.js 24 LTS or newer. The service uses a native model snapshot and an ordered journal, without a server browser. Start it from the repository root:
 
 ```sh
 node examples/document-collaboration/serve.mjs

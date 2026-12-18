@@ -1,4 +1,4 @@
-import type { CopyReference, PasteTarget, JournalHistory, JournalIdentities, JournalStep } from "@onodocs/sdk/collaboration";
+import type { CopyReference, PasteTarget, JournalHistory, JournalStep } from "@onodocs/sdk/collaboration";
 import { showDictation, type EditorDictationOptions } from "./editor-dictation.js";
 import { showProtection, type EditorProtectionOptions } from "./editor-protection.js";
 export type { EditorDictationOptions } from "./editor-dictation.js";
@@ -37,7 +37,7 @@ import { createNavigationPane } from "./editor-navigation.js";
 import { formattingMarks } from "./editor-formatting-marks.js";
 import { createDocument, type CanvasDocument, type DocumentView, type DocumentAttachment } from "@onodocs/canvas";
 import type { DocumentEdit, DocumentParagraph, DocumentSelection, TextFormatting, ParagraphPropertyPatch, DocumentParagraphStyle } from "@onodocs/sdk";
-import { compareDocuments, copyFragment, fragmentEdit, fragmentJSON, createDocumentModel, createDocument as inspectBlank, textHighlightColors, standardTableStyles } from "@onodocs/sdk";
+import { decodeSnapshot, compareDocuments, copyFragment, fragmentEdit, fragmentJSON, createDocumentModel, createDocument as inspectBlank, textHighlightColors, standardTableStyles } from "@onodocs/sdk";
 import { createForm, createFormDefinition, type DocumentForm, type FormAnswers, type FormDefinition } from "@onodocs/sdk/forms";
 import { createFormPanel } from "./form-panel.js";
 import { configureChartForm } from "./editor-chart.js";
@@ -104,7 +104,6 @@ export interface EditorOperationOptions {
   readonly scroll?: boolean;
 }
 export interface EditorSynchronization {
-  readonly identities?: JournalIdentities | undefined;
   readonly journal?: Readonly<{
     versions?: { base: number; head: number };
     remoteStart: number;
@@ -147,7 +146,7 @@ export interface WordEditor {
   fill(answers: FormAnswers, options?: EditorOperationOptions): Promise<void>;
   answers(): FormAnswers;
   completeForm(options?: EditorOperationOptions): Promise<Readonly<{ bytes: Uint8Array<ArrayBuffer>; answers: FormAnswers }>>;
-  open(input: BrowserInput, name?: string, options?: EditorOperationOptions & Pick<EditorSynchronization, "operations" | "identities">): Promise<void>;
+  open(input: BrowserInput, name?: string, options?: EditorOperationOptions & Pick<EditorSynchronization, "operations">): Promise<void>;
   restore(input: import("@onodocs/sdk").DocumentInput, options?: EditorOperationOptions): Promise<void>;
   newDocument(options?: EditorOperationOptions): Promise<void>;
   execute(command: EditorCommand | undefined, update?: () => void | Promise<void>, options?: EditorOperationOptions): Promise<import("@onodocs/sdk").DocumentEditResult | import("@onodocs/sdk").DocumentReviewResult | undefined>;
@@ -796,7 +795,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     ++linkHoverSequence; preview.removeAttribute("title"); splitPages.removeAttribute("title");
     painter = undefined; painterSample = undefined; paintingBorders = false;
   }
-  async function mount(bytes: BrowserInput, signal = lifetime.signal, operations?: EditorSynchronization["operations"], identities?: JournalIdentities): Promise<void> {
+  async function mount(bytes: BrowserInput, signal = lifetime.signal, operations?: EditorSynchronization["operations"]): Promise<void> {
     resetPointerTools();
     let loading: CanvasDocument | undefined;
     const onProgress: BrowserOptions["onProgress"] = progress => {
@@ -805,11 +804,10 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
         loading = mountCanvas(progress.document);
     };
     const next = await prepare(bytes, signal, doc || operations?.length ? undefined : onProgress);
-    if (operations?.length || identities) {
+    if (operations?.length) {
       try {
-        const { loadJournalIdentities, replayJournal } = await import("@onodocs/sdk/collaboration");
-        if (identities) loadJournalIdentities(next, identities);
-        if (operations?.length) await replayJournal(next, operations);
+        const { replayJournal } = await import("@onodocs/sdk/collaboration");
+        await replayJournal(next, operations);
         signal.throwIfAborted();
       } catch (error) { next.dispose(); throw error; }
     }
@@ -854,7 +852,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       if (next.journal) {
         await synchronizeJournal(next, next.journal, checkpointDocument);
       } else if (next.checkpoint) {
-        await mount(next.checkpoint.bytes, lifetime.signal, next.operations, next.checkpoint.identities);
+        await mount(await decodeSnapshot(next.checkpoint, { signal: lifetime.signal }), lifetime.signal, next.operations);
         clearHistory(undo); clearHistory(redo); journal?.clear(); formatting = {};
       } else if (next.operations?.length) {
         await synchronizeJournal(next, { remoteStart: 0, pending: [], complete() {} });
@@ -869,7 +867,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       if (concurrent) {
         await enqueue(async () => { atStart = active.snapshot(); arriving = received; });
         response = await load();
-        if (response?.journal && response.checkpoint) checkpointDocument = await prepare(response.checkpoint.bytes, lifetime.signal);
+        if (response?.journal && response.checkpoint) checkpointDocument = await prepare(await decodeSnapshot(response.checkpoint, { signal: lifetime.signal }), lifetime.signal);
       }
       await enqueue(commit);
     } finally {
@@ -883,7 +881,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     const active = requireDocument();
     const caret = selection && sdk.mapJournalSelection(selection, point =>
       ({ ...point, paragraphId: sdk.journalAddress(active.snapshot(), point.paragraphId) }));
-    const target = checkpoint ?? (next.checkpoint ? await prepare(next.checkpoint.bytes, lifetime.signal) : active);
+    const target = checkpoint ?? (next.checkpoint ? await prepare(await decodeSnapshot(next.checkpoint, { signal: lifetime.signal }), lifetime.signal) : active);
     const rollback = target === active ? await active.captureState({ retainLayout: false }) : undefined;
     let restoreIdentities: (() => void) | undefined;
     try {
@@ -894,7 +892,6 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
           restoreIdentities = moved.rollback;
           return moved;
         }
-        if (next.checkpoint?.identities) sdk.loadJournalIdentities(target, next.checkpoint.identities);
         await sdk.replayJournal(target, operations);
         return journal.integrate(target, operations.slice(update.remoteStart), update.pending, update.versions);
       })();
@@ -3689,8 +3686,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
         report(""); progress.textContent = "Opening document…"; progress.hidden = false;
       } else report("Opening document…");
       if (interactive) {
-        const checkpoint = operation?.operations?.length || operation?.identities
-          ? { operations: operation.operations ?? [], ...(operation.identities && { identities: operation.identities }) } : undefined;
+        const checkpoint = operation?.operations?.length ? { operations: operation.operations } : undefined;
         let admitted: BrowserDocument | undefined;
         const activate = async (next: BrowserDocument) => {
           await enqueue(async () => {
@@ -3727,7 +3723,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       return enqueue(async () => {
         try {
           checkOperation(operation); signal.throwIfAborted();
-          await mount(bytes, signal, operation?.operations, operation?.identities);
+          await mount(bytes, signal, operation?.operations);
           signal.throwIfAborted();
           filename = name; clearHistory(undo); clearHistory(redo); journal?.clear(); formatting = {}; focus(operation?.scroll); report("Ready.");
         } catch (error) { signal.throwIfAborted(); throw error; }

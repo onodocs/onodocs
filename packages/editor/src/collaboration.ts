@@ -1,3 +1,4 @@
+import { decodeSnapshot } from "@onodocs/sdk";
 import { createEditor, type EditorMode, type EditorOptions, type WordEditor } from "./editor.js";
 import {
   CollaborationAccessError, decodeCollaborationMessage, encodeCollaborationMessage, journalOrdinal,
@@ -108,8 +109,7 @@ export async function openCollaborativeEditor(options: CollaborativeEditorOption
     },
   });
   try {
-    await editor.open(opening.checkpoint.bytes, undefined, {
-      ...(opening.checkpoint.identities && { identities: opening.checkpoint.identities }),
+    await editor.open(await decodeSnapshot(opening.checkpoint), undefined, {
       operations: [...opening.committed, ...attempted?.operations ?? [], ...pending],
     });
   } catch (error) { editor.dispose(); host.remove(); throw error; }
@@ -233,7 +233,7 @@ export async function openCollaborativeEditor(options: CollaborativeEditorOption
       const { checkpoint, operations } = reply;
       if (reply.document.identity.id !== shared.identity.id) throw new CollaborationAccessError();
       if (!checkpoint || reply.status !== "current") throw new Error("The shared document has no checkpoint.");
-      await editor.open(checkpoint.bytes, undefined, { operations, ...(checkpoint.identities && { identities: checkpoint.identities }) });
+      await editor.open(await decodeSnapshot(checkpoint), undefined, { operations });
       await persist(() => options.recovery.initialize(checkpoint, reply.document, operations));
       shared = reply.document; base = shared.revision; accessRevoked = false; attempted = undefined; pending = []; cursor = allocation();
       await editor.synchronize(async () => ({ allowedModes: modes() }));

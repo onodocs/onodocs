@@ -5,6 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { build } from "esbuild";
+import { encodeSnapshot, openDocument } from "@onodocs/sdk";
 import { createCollaborationService, CollaborationAccessError, decodeCollaborationMessage, encodeCollaborationMessage } from "@onodocs/sdk/collaboration";
 
 export async function serveCollaboration({ port = 5195, database = join(homedir(), ".tmp/onodocs/collaboration-demo.sqlite") } = {}) {
@@ -19,9 +20,11 @@ export async function serveCollaboration({ port = 5195, database = join(homedir(
   const append = db.prepare(`INSERT INTO commits SELECT ?, ?, ?, ?, ?, ?
     WHERE (SELECT COALESCE(MAX(revision), 0) FROM commits WHERE document_id = ?) = ?`);
   const users = new Map([["alex", { id: "alex", name: "Alex Morgan", role: "edit" }], ["sam", { id: "sam", name: "Sam Rivera", role: "edit" }], ["jo", { id: "jo", name: "Jo Chen", role: "review" }]]);
+  const sample = await openDocument(await readFile(new URL("sample.docx", import.meta.url)));
+  const seed = await encodeSnapshot(await sample.captureModel()).finally(() => sample.dispose());
   const storage = {
     async head(id) { return head.get(id).head; },
-    async checkpoint() { return { revision: 0, bytes: new Uint8Array(await readFile(new URL("sample.docx", import.meta.url))) }; },
+    async checkpoint() { return { revision: 0, ...seed }; },
     async commits(id, after, through) { return commits.all(id, after, through).map(row => decodeCollaborationMessage(row.payload)); },
     async receipt(id, user, mutation) { return receipt.get(id, user, mutation); },
     async append(id, expected, commit) {
