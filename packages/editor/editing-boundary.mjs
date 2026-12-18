@@ -8,7 +8,7 @@ const imports = new Map([
     BibliographyLibrary BibliographySource BibliographySourceEdit CellProperties ChartData CitationEdit CitationInstruction
     DocumentDifference DocumentDrawing DocumentEdit DocumentElement DocumentFragment DocumentGeometry DocumentImage DocumentParagraph
     DocumentParagraphStyle DocumentQuery DocumentReview DocumentReviewCommand DocumentRun DocumentSelection DocumentTable
-    DocumentTextRange DocumentTheme DocumentVersion DrawingShadow EquationBorderBoxProperties EquationBoxProperties
+    DocumentTextRange DocumentTheme DrawingShadow EquationBorderBoxProperties EquationBoxProperties
     EquationElement EquationScript EquationSpacingRule EquationTextStyle ParagraphContent ParagraphProperties
     ParagraphPropertyPatch PropertyPatch QueryResults ReviewFilter ReviewIdentity TableBorder TableContent TextFormatting
     TemplateBinding templateTag textHighlightColors`.trim().split(/\s+/))],

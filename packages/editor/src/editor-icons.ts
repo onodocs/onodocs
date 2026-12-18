@@ -242,7 +242,6 @@ export const editorIcons: Readonly<Record<string, string>> = {
   "review:tracking": "<path d=\"M12 20h9M16.5 3.5a2.12 2.12 0 0 1 3 3L9 17l-4 1 1-4Z\" />",
   "review:changes": "<path d=\"M14 2v6h6M12 18H8M8 15h6M8 12h2\" /><path d=\"M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z\" />",
   "review:compare": "<path d=\"M15 2H6a2 2 0 0 0-2 2v12M14 6H10a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V12ZM14 6v6h6\" />",
-  "review:history": "<path d=\"M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8M3 3v5h5M12 7v5l4 2\" />",
   "picture:forward": '<rect x="3" y="3" width="12" height="12" fill="currentColor" opacity=".15"/><path d="M9 17v4h12V9h-4M9 8l3-3 3 3M12 5v8"/>',
   "picture:backward": '<rect x="9" y="9" width="12" height="12" fill="currentColor" opacity=".15"/><path d="M15 7V3H3v12h4M9 16l3 3 3-3M12 11v8"/>',
   "picture:front": '<rect x="4" y="4" width="12" height="12"/><path d="M10 18v3h11V10h-3M7 10l3-3 3 3M7 13l3-3 3 3"/>',

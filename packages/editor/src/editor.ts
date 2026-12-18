@@ -53,7 +53,6 @@ const modeLabels = { view: "Viewing", edit: "Editing", review: "Reviewing", form
 export type EditorCommand = DocumentEdit extends infer T ? T extends DocumentEdit ? "selection" extends keyof T ? Omit<T, "selection"> & Readonly<{ selection?: DocumentSelection }> : T : never : never;
 export interface EditorReviewOptions {
   readonly identity: () => import("@onodocs/sdk").ReviewIdentity;
-  readonly history?: import("@onodocs/sdk").RevisionHistoryStore;
 }
 export interface EditorOptions {
   readonly container: HTMLElement;
@@ -147,7 +146,7 @@ export interface WordEditor {
   answers(): FormAnswers;
   completeForm(options?: EditorOperationOptions): Promise<Readonly<{ bytes: Uint8Array<ArrayBuffer>; answers: FormAnswers }>>;
   open(input: BrowserInput, name?: string, options?: EditorOperationOptions & Pick<EditorSynchronization, "operations">): Promise<void>;
-  restore(input: import("@onodocs/sdk").DocumentInput, options?: EditorOperationOptions): Promise<void>;
+  restore(model: import("@onodocs/sdk").DocumentSnapshot, options?: EditorOperationOptions): Promise<void>;
   newDocument(options?: EditorOperationOptions): Promise<void>;
   execute(command: EditorCommand | undefined, update?: () => void | Promise<void>, options?: EditorOperationOptions): Promise<import("@onodocs/sdk").DocumentEditResult | import("@onodocs/sdk").DocumentReviewResult | undefined>;
   decideJournal(steps: readonly JournalStep[], revisions: readonly string[], accept: boolean, options?: EditorOperationOptions): Promise<void>;
@@ -3367,7 +3366,6 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     button("review:acceptAll", "Accept all changes", () => result.review({ kind: "revision", accept: true }));
     button("review:rejectAll", "Reject all changes", () => result.review({ kind: "revision", accept: false }));
     button("review:compare", "Compare documents", async () => reviewPanel?.show("compare"));
-    if (options.review.history) button("review:history", "Version history", async () => reviewPanel?.show("history"));
   }
   for (const command of options.commands ?? []) button(command.id, command.label, async () => { if (!(command.modes ?? ["edit"]).includes(mode)) throw new Error("This command is unavailable in the current mode."); await command.execute(result); });
   select("mode", "Document mode", allowedModes.map(value => ({ value, label: modeLabels[value] })), async value => { try { await result.setMode(value as EditorMode); } finally { controls.get("mode")!.value = mode; } });
@@ -3378,7 +3376,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     contents: "Contents", caption: "Caption", figures: "Table of figures", "note:footnote": "Footnote", "note:endnote": "Endnote", "note:show": "Show notes", "bibliography:citation": "Insert citation", "bibliography:sources": "Sources", "bibliography:insert": "Bibliography",
     "merge:start": "Start merge", "merge:recipients": "Recipients", "merge:edit": "Edit recipients", "merge:finish": "Finish merge", "merge:address": "Address block", "merge:field": "Insert field", "merge:greeting": "Greeting line", "merge:rules": "Rules", "merge:highlight": "Highlight fields", "merge:match": "Match fields", "merge:preview": "Preview results", "merge:find": "Find recipient", "merge:check": "Check errors",
     "table:insertRowBefore": "Insert above", "table:insertRow": "Insert below", "table:insertColumnBefore": "Insert left", "table:insertColumn": "Insert right", "table:insertDialog": "Insert cells…", "table:deleteMenu": "Delete", "table:rowSplit": "Allow splitting", "table:cellMargins": "Margins", "table:textDirection": "Direction", "table:sort": "Sort", "table:mergeCells": "Merge cells", "table:unmergeCells": "Unmerge", "table:splitCells": "Split cells", "table:split": "Split table", "table:distributeRows": "Distribute rows", "table:distributeColumns": "Distribute columns", "table:properties": "Properties", "table:rowHeight": "Height", "table:columnWidth": "Width", "table:cellSize": "Cell size…", "table:repeatHeader": "Repeat header", "table:borderPainter": "Border painter",
-    "review:compare": "Compare", "review:accept": "Accept", "review:reject": "Reject", "review:changes": "Reviewing pane", "review:deleteComment": "Delete", "review:markers": "Comment markers", "review:newComment": "New comment", "review:history": "History", "writing:check": "Spelling", "writing:synonyms": "Thesaurus", accessibility: "Accessibility", review: "Comments",
+    "review:compare": "Compare", "review:accept": "Accept", "review:reject": "Reject", "review:changes": "Reviewing pane", "review:deleteComment": "Delete", "review:markers": "Comment markers", "review:newComment": "New comment", "writing:check": "Spelling", "writing:synonyms": "Thesaurus", accessibility: "Accessibility", review: "Comments",
     "view:read": "Read mode", "view:print": "Print layout", "view:web": "Web layout", "view:dark": "Dark mode", "view:horizontal": "Side to side", "view:gridlines": "Gridlines", navigationPane: "Navigation", "view:sideBySide": "Side by side", "view:syncScroll": "Sync scrolling", "view:multiple": "Multiple pages",
     "shape:fill": "Fill", "shape:outline": "Outline", "shape:effects": "Effects", "shape:preset": "Change shape", "shape:delete": "Delete", "shape:wordArt": "WordArt", "shape:text": "Edit text", "shape:textBox": "Text box settings", "shape:properties": "Size & properties", "picture:replace": "Change picture", "picture:delete": "Delete", "picture:effects": "Effects",
     "hf:header": "Header settings", "hf:footer": "Footer settings", "hf:pageNumber": "Page number", closeHeaderFooter: "Close header & footer",
@@ -3530,7 +3528,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       { name: "References", groups: [{ label: "Contents & Captions", rows: [["contents", "caption", "crossReference"], ["figures", "contents:level", "ribbon:updateTables"]] }, { label: "Footnotes", rows: [["note:footnote", "note:endnote"], ["note:show", "ribbon:notes"]] }, { label: "Citations & Bibliography", rows: [["bibliography:citation", "bibliography:sources", "bibliography:insert"], ["bibliography:style", "ribbon:citations"]] }] },
       { name: "Forms", groups: [{ label: "Design", rows: [["designer:form"], ["designer:template"]] }] },
       { name: "Mailings", groups: [{ label: "Mail Merge", rows: [["merge:start", "merge:recipients"], ["merge:edit", "merge:finish"]] }, { label: "Merge Fields", rows: [["merge:address", "merge:field", "merge:greeting"], ["merge:rules", "merge:highlight", "merge:match"]] }, { label: "Preview Results", rows: [["merge:preview", "merge:find", "merge:check"], ["merge:first", "merge:previous", "merge:number", "merge:next", "merge:last"]] }] },
-      { name: "Review", groups: [{ label: "Proofing & Accessibility", rows: [["writing:check", "writing:synonyms", "wordCount"], ["language", "readAloud", "accessibility"]] }, { label: "Comments", rows: [["review:newComment", "review"], ["review:deleteComment", "review:previousComment", "review:nextComment"]] }, { label: "Tracking & Changes", rows: [["review:tracking", "review:display", "ribbon:markup"], ["review:accept", "review:reject", "review:previousChange", "review:nextChange"]] }, { label: "Compare & Protect", rows: [["review:compare", "review:history"], ["protect"]] }] },
+      { name: "Review", groups: [{ label: "Proofing & Accessibility", rows: [["writing:check", "writing:synonyms", "wordCount"], ["language", "readAloud", "accessibility"]] }, { label: "Comments", rows: [["review:newComment", "review"], ["review:deleteComment", "review:previousComment", "review:nextComment"]] }, { label: "Tracking & Changes", rows: [["review:tracking", "review:display", "ribbon:markup"], ["review:accept", "review:reject", "review:previousChange", "review:nextChange"]] }, { label: "Compare & Protect", rows: [["review:compare"], ["protect"]] }] },
       { name: "View", groups: [{ label: "Document Views", rows: [["view:read", "view:print", "view:web"], ["view:outline", "view:draft", "view:focus", "view:dark"]] }, { label: "Page & Visibility", rows: [["view:ruler", "view:gridlines", "navigationPane"], ["view:vertical", "view:horizontal", "ribbon:window"]] }, { label: "Zoom & Pages", rows: [["zoomOut", "zoom", "zoomIn", "zoomReset"], ["zoomPage", "zoomWidth", "view:multiple"]] }] },
       { name: "Table Design", context: "table:shading", groups: [{ label: "Table Style Options", rows: [["table:look:firstRow", "table:look:firstColumn", "table:look:bandedRows"], ["table:look:lastRow", "table:look:lastColumn", "table:look:bandedColumns"]] }, { label: "Table Styles", rows: [standardTableStyles.map(style => "table:style:" + style.id), ["table:style"]] }, { label: "Shading & Borders", rows: [["table:shading", "table:borderStyle", "table:borderWidth"], ["table:borders", "table:borderColor", "table:borderPainter"]] }] },
       { name: "Table Layout", context: "table:insertRow", groups: [{ label: "Table & Structure", rows: [["table:select", "ribbon:tableTools"], ["table:deleteMenu", "table:split"]] }, { label: "Rows & Columns", rows: [["ribbon:tableInsert", "table:rowHeight", "table:columnWidth"], ["table:autoFit", "ribbon:tableDistribute"]] }, { label: "Cells", rows: [["table:mergeCells", "table:splitCells", "table:unmergeCells"], ["ribbon:tableAlignment", "table:textDirection", "table:cellMargins"]] }, { label: "Data & Options", rows: [["table:sort", "table:formula"], ["table:repeatHeader", "ribbon:tableOptions"]] }] },
@@ -3730,7 +3728,14 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
         finally { if (opening === controller) opening = undefined; }
       }, true, signal);
     },
-    restore(bytes, operation) { return enqueue(async () => { checkOperation(operation); editable(); const previous = await snapshot(); await mount(bytes); if (operation?.signal?.aborted) { await restoreSnapshot(previous, operation?.scroll); operation.signal.throwIfAborted(); } remember(undo, previous); clearHistory(redo); formatting = {}; focus(operation?.scroll); changed({ restored: true }); report("Version restored."); }); },
+    restore(model, operation) { return enqueue(async () => {
+      checkOperation(operation); editable();
+      if (!("document" in model)) throw new TypeError("Restore requires a document snapshot. Use open() for Word files.");
+      const previous = await snapshot();
+      await mount(model);
+      if (operation?.signal?.aborted) { await restoreSnapshot(previous, operation.scroll); operation.signal.throwIfAborted(); }
+      remember(undo, previous); clearHistory(redo); formatting = {}; focus(operation?.scroll); changed({ restored: true }); report("Document restored.");
+    }); },
     newDocument(operation) { return enqueue(async () => { checkOperation(operation); if (mode !== "edit") throw new Error("Creating a document requires editing mode."); const signal = operation?.signal ? AbortSignal.any([lifetime.signal, operation.signal]) : lifetime.signal; await mount(await newDocumentModel(signal), signal); filename = "document.docx"; clearHistory(undo); clearHistory(redo); formatting = {}; focus(operation?.scroll); report("Ready."); }); },
     execute(command, update, operation) { return enqueue(async () => { checkOperation(operation); const target = command && "selection" in command ? command.selection ?? operation?.selection : operation?.selection; if (target) selection = target; return apply(command, async () => { await update?.(); operation?.signal?.throwIfAborted(); }, operation?.scroll); }); },
     decideJournal(steps, revisions, accept, operation) { return enqueue(async () => {
@@ -3813,23 +3818,12 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     dispose() { if (disposed) return; disposed = true; toolbarHost?.removeEventListener("keydown", toolbarKey); toolbarHost = null; toolListeners.clear(); if (localClipboard?.key === clipboardKey) localClipboard = undefined; cancelAnimationFrame(textFrame); opening?.abort(); outlineView?.dispose(); comparison?.dispose(); selectionPane?.dispose(); lifetime.abort(); toolbarSize.disconnect(); editorSize.disconnect(); continuousSize.disconnect(); clearTimeout(reflowTimer); stopDisplay?.(); canvas?.dispose(); doc?.dispose(); clearHistory(undo); clearHistory(redo); host.remove(); },
   };
   if (options.review) {
-    const { history, identity } = options.review, { signal } = lifetime;
     reviewPanel = createReviewPanel(root, {
       element: host, get document() { return panelDocument; }, get mode() { return mode; }, get selection() { return selection; },
       get reviewDisplay() { return reviewDisplay; }, get reviewFilter() { return reviewFilter; },
       select: result.select, review: result.review, setReviewDisplay: result.setReviewDisplay,
-      async compare(source) {
-        const current = requireDocument();
-        return compareDocuments(typeof source === "string" ? await history!.load(source, signal) : source, current, { signal });
-      },
-    }, { identity, ...(history && { history: {
-      list: () => history.list(signal),
-      async saveVersion(label: string) {
-        const bytes = await result.save();
-        await history.save({ id: crypto.randomUUID(), label, ...identity() }, bytes, signal);
-      },
-      async restoreVersion(id: string) { await result.restore(await history.load(id, signal)); },
-    } }) }, signal, updateToolbar);
+      compare: source => compareDocuments(source, requireDocument(), { signal: lifetime.signal }),
+    }, options.review, lifetime.signal, updateToolbar);
     void reviewPanel.setMode();
   }
   updateToolbar(); report("Open a Word document.");

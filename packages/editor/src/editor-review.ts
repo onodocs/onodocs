@@ -1,4 +1,4 @@
-import type { DocumentDifference, DocumentReview, DocumentReviewCommand, DocumentSelection, DocumentVersion, ReviewFilter, ReviewIdentity } from "@onodocs/sdk";
+import type { DocumentDifference, DocumentReview, DocumentReviewCommand, DocumentSelection, ReviewFilter, ReviewIdentity } from "@onodocs/sdk";
 import type { EditorDocument, EditorMode } from "./editor-model.js";
 
 interface ReviewActions {
@@ -11,19 +11,14 @@ interface ReviewActions {
   setReviewDisplay(display: ReviewActions["reviewDisplay"], comments?: boolean, filter?: ReviewFilter): Promise<void>;
   select(selection: DocumentSelection): void;
   review(command: DocumentReviewCommand): Promise<unknown>;
-  compare(source: File | string): Promise<readonly DocumentDifference[]>;
+  compare(source: File): Promise<readonly DocumentDifference[]>;
 }
 
 interface ReviewOptions {
   readonly identity: () => ReviewIdentity;
-  readonly history?: {
-    list(): Promise<readonly DocumentVersion[]>;
-    saveVersion(label: string): Promise<void>;
-    restoreVersion(id: string): Promise<void>;
-  };
 }
 
-type ReviewPanelTab = "comments" | "changes" | "compare" | "history";
+type ReviewPanelTab = "comments" | "changes" | "compare";
 
 export function createReviewPanel(root: ShadowRoot, editor: ReviewActions, options: ReviewOptions, signal: AbortSignal, onStateChange?: () => void) {
   const panel = document.createElement("aside"), header = document.createElement("header"), heading = document.createElement("h2"), tabs = document.createElement("div"), content = document.createElement("div"), status = document.createElement("p");
@@ -59,12 +54,12 @@ export function createReviewPanel(root: ShadowRoot, editor: ReviewActions, optio
   }
   function visibility(visible: boolean): void { panel.hidden = !visible; if (visible) editor.element.setAttribute("data-review-open", "true"); else editor.element.removeAttribute("data-review-open"); }
   button(header, "Close", async () => { visibility(false); root.querySelector<HTMLButtonElement>('button[role=tab][aria-label=Review]')?.focus(); }, false, "quiet").setAttribute("aria-label", "Close review pane");
-  for (const [key, label] of [["comments", "Comments"], ["changes", "Changes"], ["compare", "Compare"], ...(options.history ? [["history", "History"]] : [])] as [ReviewPanelTab, string][]) {
+  for (const [key, label] of [["comments", "Comments"], ["changes", "Changes"], ["compare", "Compare"]] as const) {
     const tab = button(tabs, label, async () => show(key)); tab.setAttribute("role", "tab"); tab.id = `review-tab-${key}`; tab.setAttribute("aria-controls", content.id); tabButtons.set(key, tab);
     tab.addEventListener("keydown", event => { const keys = [...tabButtons.keys()]; let index = keys.indexOf(key); if (event.key === "ArrowRight") index++; else if (event.key === "ArrowLeft") index--; else if (event.key === "Home") index = 0; else if (event.key === "End") index = keys.length - 1; else return; event.preventDefault(); const next = keys[(index + keys.length) % keys.length]!; run(async () => { await show(next); tabButtons.get(next)!.focus(); }); }, { signal });
   }
   async function refresh(): Promise<void> { try { await render(); } catch (error) { if (!signal.aborted) status.textContent = error instanceof Error ? error.message : String(error); } }
-  async function show(tab: ReviewPanelTab = activeTab): Promise<void> { activeTab = tab === "history" && !options.history ? "comments" : tab; visibility(true); await refresh(); }
+  async function show(tab: ReviewPanelTab = activeTab): Promise<void> { activeTab = tab; visibility(true); await refresh(); }
   function matchesRevision(revision: DocumentReview["revisions"][number]): boolean {
     return (authorFilter === undefined || revision.author === authorFilter) && (typeFilter === "all" || typeFilter === "text" && ["insert", "delete"].includes(revision.kind) || typeFilter === "moves" && ["moveFrom", "moveTo"].includes(revision.kind) || typeFilter === "format" && !["insert", "delete", "moveFrom", "moveTo"].includes(revision.kind));
   }
@@ -158,20 +153,12 @@ export function createReviewPanel(root: ShadowRoot, editor: ReviewActions, optio
     } else if (activeTab === "compare") {
       text(content, "Compare documents", "h3"); text(content, "Choose an earlier Word document to see what changed in the current document.", "p").className = "review-summary";
       const label = document.createElement("label"), file = document.createElement("input"); text(label, "Earlier document", "span"); file.type = "file"; file.accept = ".docx"; file.setAttribute("aria-label", "Compare Word document"); label.append(file); content.append(label);
-      file.addEventListener("change", () => run(async () => { const selected = file.files?.[0]; if (selected) await compare(selected, selected.name); }), { signal });
+      file.addEventListener("change", () => run(async () => { const selected = file.files?.[0]; if (selected) await compare(selected); }), { signal });
       if (comparison) {
         text(content, comparison.name, "p"); text(content, `Comparison (${comparison.differences.length})`, "h3");
         if (!comparison.differences.length) text(content, "No text or formatting differences.").className = "review-empty";
         for (const difference of comparison.differences) { const article = document.createElement("article"); content.append(article); text(article, ({ insert: "Added", delete: "Removed", replace: "Text changed", format: "Formatting changed" })[difference.kind], "strong"); if (difference.before) { text(article, "Earlier", "small"); text(article, difference.before).className = "comparison-before"; } if (difference.after) { text(article, "Current", "small"); text(article, difference.after).className = "comparison-after"; } if (difference.afterSelection) button(actions(article), "Go to difference", async () => editor.select(difference.afterSelection!), false, "quiet", true); }
       }
-    } else if (options.history) {
-      text(content, "Version history", "h3"); text(content, "Save a named version before making changes. Compare or restore it later.", "p").className = "review-summary";
-      if (!readOnly) { const label = input(content, "Version label"); button(actions(content), "Save version", async () => { if (!label.value.trim()) throw new Error("Enter a version label."); await options.history!.saveVersion(label.value); drafts.delete("Version label"); await refresh(); }, false, "primary"); }
-      const list = document.createElement("div"); content.append(list);
-      const versions = await options.history.list();
-      if (editor.mode !== mode || editor.document?.snapshot() !== query || panel.hidden || activeTab !== "history" || list.parentNode !== content || signal.aborted) return;
-      if (!versions.length) text(list, "No saved versions yet.").className = "review-empty";
-      for (const version of versions) { const article = document.createElement("article"); list.append(article); text(article, version.label, "strong"); text(article, version.author, "p"); text(article, new Date(version.date).toLocaleString(), "small"); const controls = actions(article); button(controls, "Compare version", async () => compare(version.id, version.label)); button(controls, "Restore version", () => options.history!.restoreVersion(version.id), mode !== "edit"); }
     }
     content.scrollTop = scroll;
     if (focusedKey) for (const node of content.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("[data-draft]")) if (node.dataset.draft === focusedKey) { node.focus(); if (start !== null && start !== undefined) node.setSelectionRange(start, end ?? start); break; }
@@ -191,6 +178,6 @@ export function createReviewPanel(root: ShadowRoot, editor: ReviewActions, optio
     if (!comment) throw new Error("Choose a comment thread first.");
     await editor.review({ kind: "deleteCommentThread", id: comment.id }); activeComment = undefined; await refresh();
   }
-  async function compare(source: File | string, name: string): Promise<void> { const current = editor.document!, query = current.snapshot(), differences = await editor.compare(source); if (editor.document !== current || current.snapshot() !== query) return; comparison = { query, name, differences }; await show("compare"); }
+  async function compare(source: File): Promise<void> { const current = editor.document!, query = current.snapshot(), differences = await editor.compare(source); if (editor.document !== current || current.snapshot() !== query) return; comparison = { query, name: source.name, differences }; await show("compare"); }
   return { hide() { visibility(false); }, get state() { return state; }, async setMode() { visibility(editor.mode === "review"); await refresh(); }, async toggle() { visibility(!!panel.hidden); await refresh(); }, show, navigate, decide, deleteComment, get filters() { return { author: authorFilter, type: typeFilter, resolved: showResolved }; }, async setFilters(author: string | undefined, type: string, resolved: boolean) { await editor.setReviewDisplay(editor.reviewDisplay, undefined, { ...(author === undefined ? {} : { author }), ...(type === "all" ? {} : { revisionType: type as "text" | "moves" | "format" }) }); showResolved = resolved; await show("changes"); }, async newComment() { await show("comments"); content.querySelector<HTMLTextAreaElement>('textarea[aria-label="New comment"]')?.focus(); }, refresh };
 }

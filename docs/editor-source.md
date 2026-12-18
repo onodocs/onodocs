@@ -62,7 +62,7 @@ For branding and host actions, start with `EditorOptions`: select the toolbar to
 | Source | Purpose |
 | --- | --- |
 | [editor.ts](../packages/editor/src/editor.ts) | Ribbon groups, controls, dialogs, and editing interactions |
-| [editor-review.ts](../packages/editor/src/editor-review.ts) | Comments, change decisions, comparison, and version history |
+| [editor-review.ts](../packages/editor/src/editor-review.ts) | Comments, change decisions and document comparison |
 | [template-editor.ts](../packages/editor/src/template-editor.ts) and [template-editor-data.ts](../packages/editor/src/template-editor-data.ts) | Template authoring and sample-data controls |
 | [forms.ts](../packages/editor/src/forms.ts) and [form-panel.ts](../packages/editor/src/form-panel.ts) | Form design, filling, and validation messages |
 | [application.ts](../packages/editor/src/application.ts) | Host persistence, autosave, and recovery |
