@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   publish:
-    if: (startsWith(github.event.release.tag_name, 'sdk-v') || startsWith(github.event.release.tag_name, 'editor-v')) && !github.event.release.prerelease
+    if: startsWith(github.event.release.tag_name, 'sdk-v') || startsWith(github.event.release.tag_name, 'editor-v')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
@@ -22,6 +22,20 @@ jobs:
       matrix:
         package: ${{ startsWith(github.event.release.tag_name, 'editor-v') && fromJSON('["editor"]') || fromJSON('["sdk", "canvas"]') }}
     steps:
+      - name: Choose npm tag
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          PRERELEASE: ${{ github.event.release.prerelease }}
+        run: |
+          case "${RELEASE_TAG#*-v}" in
+            *-*) tag=next expected=true ;;
+            *) tag=latest expected=false ;;
+          esac
+          if [ "$PRERELEASE" != "$expected" ]; then
+            echo "::error::$RELEASE_TAG does not match the release's prerelease setting."
+            exit 1
+          fi
+          echo "NPM_TAG=$tag" >> "$GITHUB_ENV"
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
           node-version: '24'
@@ -38,4 +52,4 @@ jobs:
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
           PACKAGE: ${{ matrix.package }}
-        run: npm publish "onodocs-$PACKAGE-${RELEASE_TAG#*-v}.tgz" --access public --tag latest --ignore-scripts
+        run: npm publish "onodocs-$PACKAGE-${RELEASE_TAG#*-v}.tgz" --access public --tag "$NPM_TAG" --ignore-scripts

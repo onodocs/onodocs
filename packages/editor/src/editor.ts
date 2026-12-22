@@ -352,11 +352,12 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
   const compactWidth = window.matchMedia("(pointer: coarse)").matches ? 1024 : 760;
   let ribbonChoice = 0;
   let activeRibbon = "Home", compact = host.getBoundingClientRect().width <= compactWidth, mobileToolsOpen = false;
-  const mobileToolsToggle = document.createElement("button"), mobileCategory = document.createElement("select"), ribbonTools = document.createElement("div");
+  const mobileToolsToggle = document.createElement("button"), mobileCategory = document.createElement("select");
+  const ribbonHeader = document.createElement("div"), ribbonTools = document.createElement("div");
   host.toggleAttribute("data-compact", compact);
   function setMobileTools(open: boolean): void {
     mobileToolsOpen = compact && open;
-    ribbonTools.hidden = compact && !mobileToolsOpen;
+    ribbonTools.hidden = !!toolbarHost || compact && !mobileToolsOpen;
     mobileToolsToggle.setAttribute("aria-expanded", String(mobileToolsOpen));
     mobileToolsToggle.textContent = mobileToolsOpen ? "Done" : "Tools";
   }
@@ -603,9 +604,16 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     toolbarHost = element;
     toolbarHost?.addEventListener("keydown", toolbarKey);
     const focused = toolbar.contains(root.activeElement);
-    toolbar.hidden = !!element || !toolbar.children.length;
+    ribbonHeader.hidden = !!element;
     setMobileTools(false);
+    updateRuler();
     if (focused && mode === "edit") focus(false);
+  }
+  function updateRuler(): void {
+    const visible = showRuler && layoutMode === "print";
+    toolbar.hidden = !toolbar.children.length || !!toolbarHost && !visible;
+    ruler?.setVisible(visible);
+    controls.get("view:ruler")?.setAttribute("aria-pressed", String(showRuler));
   }
   function updateToolbar(): void {
     refreshTools();
@@ -618,7 +626,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     for (const name of ["drawTable", "table:drawTable"]) controls.get(name)?.setAttribute("aria-pressed", String(paintingBorders === "draw"));
     for (const value of ["vertical", "horizontal"]) controls.get(`view:${value}`)?.setAttribute("aria-pressed", String(pageMovement === value));
     const pageCount = controls.get("view:multiple"); if (pageCount) pageCount.value = String(pagesAcross);
-    ruler?.setVisible(showRuler && layoutMode === "print"); ruler?.update(); controls.get("view:ruler")?.setAttribute("aria-pressed", String(showRuler));
+    updateRuler();
     if (host.hasAttribute("data-review-open")) {
       selectionPane?.dispose(); selectionPane = undefined; navigationPane?.element.remove(); navigationPane = undefined;
       stylePane?.remove(); stylePane = undefined; styleList = undefined; styleFilter = undefined; host.removeAttribute("data-styles-pane");
@@ -2132,7 +2140,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     }); }); picker.click();
   });
   button("view:syncScroll", "Synchronous Scrolling", async () => { comparison?.setSynchronized(!comparison.synchronized); updateToolbar(); });
-  button("view:ruler", "Ruler", async () => { showRuler = !showRuler; ruler?.setVisible(showRuler); updateToolbar(); });
+  button("view:ruler", "Ruler", async () => { showRuler = !showRuler; updateToolbar(); });
   button("view:dark", "Dark workspace", async () => { darkWorkspace = !darkWorkspace; host.toggleAttribute("data-dark", darkWorkspace); updateToolbar(); });
   button("view:read", "Read mode", async () => { await changeLayout("print"); if (mode !== "view") previousReadingMode = mode; await result.setMode("view"); pagesAcross = 1; zoom = "fit-width"; updateZoom(); updateToolbar(); });
   function closeOutline(): void { outlineView?.dispose(); outlineView = undefined; host.removeAttribute("data-outline"); updateToolbar(); updateZoom(); focus(); }
@@ -3496,8 +3504,8 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     if (changed) updateScrollClearance();
   }
   if (options.toolbar !== false) {
-    const header = document.createElement("div"), quick = document.createElement("div"), tabs = document.createElement("div");
-    header.className = "ribbon-header"; quick.className = "quick-access"; quick.setAttribute("role", "group"); quick.setAttribute("aria-label", "Quick access");
+    const quick = document.createElement("div"), tabs = document.createElement("div");
+    ribbonHeader.className = "ribbon-header"; quick.className = "quick-access"; quick.setAttribute("role", "group"); quick.setAttribute("aria-label", "Quick access");
     for (const command of options.commands ?? []) if (command.quickAccess) appendTool(quick, command.id, true);
     appendTool(quick, "undo"); appendTool(quick, "redo");
     tabs.className = "ribbon-tabs"; tabs.setAttribute("role", "tablist"); tabs.setAttribute("aria-label", "Ribbon tabs");
@@ -3511,9 +3519,9 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     });
     mobileCategory.addEventListener("change", () => { ribbonChoice++; selectRibbon(mobileCategory.value); ribbonTools.scrollTop = 0; });
     setMobileTools(false);
-    header.append(mobileToolsToggle, quick, tabs);
-    if (options.allowedModes && allowedModes.length > 1 || options.protection) { enabledTools.add("mode"); appendTool(header, "mode"); }
-    toolbar.append(header, ribbonTools);
+    ribbonHeader.append(mobileToolsToggle, quick, tabs);
+    if (options.allowedModes && allowedModes.length > 1 || options.protection) { enabledTools.add("mode"); appendTool(ribbonHeader, "mode"); }
+    toolbar.append(ribbonHeader, ribbonTools);
     ruler = createRuler(toolbar, () => panelDocument, () => activeView(), lifetime.signal, { selection: () => selection, enabled: () => mode === "edit" && !pending, tabs: () => controls.get("tabs")!.click(), apply: (command, document, snapshot) => event(async () => {
       if (doc !== document || document.snapshot() !== snapshot) throw new Error("The document changed. Try the ruler adjustment again.");
       await result.execute(command);
