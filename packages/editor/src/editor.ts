@@ -17,6 +17,7 @@ import { showQuickParts, type QuickPart } from "./editor-quick-parts.js";
 import { showBibliographySources, showCitation } from "./editor-bibliography.js";
 import { tableDrawing, tableSizeSketch } from "./editor-table-drawing.js";
 import { tableBorderPainter } from "./editor-border-painter.js";
+import { restyleTableBorders, selectedTableBorders, setTableBorders } from "./editor-table-borders.js";
 import { createTabStopEditor } from "./editor-tabs.js";
 import { arrangeObjects } from "./editor-arrangement.js";
 import { openDesigner } from "./editor-designers.js";
@@ -36,7 +37,7 @@ import { createOutline } from "./editor-outline.js";
 import { createNavigationPane } from "./editor-navigation.js";
 import { formattingMarks } from "./editor-formatting-marks.js";
 import { createDocument, type CanvasDocument, type DocumentView, type DocumentAttachment } from "@onodocs/canvas";
-import type { DocumentEdit, DocumentParagraph, DocumentSelection, TextFormatting, ParagraphPropertyPatch, DocumentParagraphStyle } from "@onodocs/sdk";
+import type { DocumentEdit, DocumentParagraph, DocumentSelection, TableBorder, TextFormatting, ParagraphPropertyPatch, DocumentParagraphStyle } from "@onodocs/sdk";
 import { decodeSnapshot, compareDocuments, copyFragment, fragmentEdit, fragmentJSON, createDocumentModel, createDocument as inspectBlank, textHighlightColors, standardTableStyles } from "@onodocs/sdk";
 import { createForm, createFormDefinition, type DocumentForm, type FormAnswers, type FormDefinition } from "@onodocs/sdk/forms";
 import { createFormPanel } from "./form-panel.js";
@@ -738,6 +739,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       const row = doc!.content.within(paragraph).closest("row").one();
       controls.get("table:rowSplit")?.setAttribute("aria-pressed", String(!row.properties.authored.cantSplit));
       controls.get("table:repeatHeader")?.setAttribute("aria-pressed", String(!!row.properties.authored.header));
+      syncBorderPen();
       const { cell, table } = selectedTable(), look = table.properties.authored.look;
       for (const [key] of tableStyleOptions) controls.get("table:look:" + key)?.setAttribute("aria-pressed", String(look?.[key] ?? key.startsWith("banded")));
       for (const style of standardTableStyles) controls.get("table:style:" + style.id)?.setAttribute("aria-pressed", String(table.properties.authored.styleId === style.id));
@@ -2521,10 +2523,25 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     return result.execute({ kind: "properties", targetId: table.id, table: { look: { [key]: !(table.properties.authored.look?.[key] ?? key.startsWith("banded")) } } });
   });
   let borderStyle = "single", borderWidth = 0.5, borderColor = "#000000";
-  select("table:borderStyle", "Border style", [{ value: "single", label: "Solid" }, { value: "double", label: "Double" }, { value: "dotted", label: "Dotted" }, { value: "dashed", label: "Dashed" }], async value => { borderStyle = value; });
-  select("table:borderWidth", "Border weight", [0.25, 0.5, 0.75, 1, 1.5, 2.25, 3, 4.5, 6].map(value => ({ value: String(value), label: value + " pt" })), async value => { borderWidth = Number(value); });
+  async function restyleBorders(change: Partial<TableBorder>): Promise<void> {
+    if (paintingBorders === "paint") return;
+    const { table, cells } = selectedTable(), commands = restyleTableBorders(table, cells, change);
+    if (commands.length) await result.execute({ kind: "batch", commands });
+  }
+  function syncBorderPen(): void {
+    const { table, rows, cells } = selectedTable(), borders = paintingBorders === "paint" ? [] : selectedTableBorders(table, rows, cells);
+    const styles = new Set(borders.map(border => border.style)), widths = new Set(borders.map(border => border.width)), colors = new Set(borders.map(border => border.color));
+    if (styles.size === 1) borderStyle = [...styles][0]!;
+    if (widths.size === 1) borderWidth = [...widths][0] ?? borderWidth;
+    const [color] = colors; if (colors.size === 1 && color?.startsWith("#")) borderColor = color;
+    for (const [name, value] of [["table:borderStyle", styles.size > 1 ? "" : borderStyle], ["table:borderWidth", widths.size > 1 ? "" : String(borderWidth)], ["table:borderColor", borderColor]] as const) {
+      const control = controls.get(name); if (control && root.activeElement !== control) control.value = value;
+    }
+  }
+  select("table:borderStyle", "Border style", [{ value: "single", label: "Solid" }, { value: "double", label: "Double" }, { value: "dotted", label: "Dotted" }, { value: "dashed", label: "Dashed" }], value => { borderStyle = value; return restyleBorders({ style: value }); });
+  select("table:borderWidth", "Border weight", [0.25, 0.5, 0.75, 1, 1.5, 2.25, 3, 4.5, 6].map(value => ({ value: String(value), label: value + " pt" })), value => { borderWidth = Number(value); return restyleBorders({ width: borderWidth }); });
   controls.get("table:borderWidth")!.value = String(borderWidth);
-  field("table:borderColor", "Pen color", "color", borderColor, async value => { borderColor = value; });
+  field("table:borderColor", "Pen color", "color", borderColor, value => { borderColor = value; return restyleBorders({ color: value }); });
   for (const [name, label, tool] of [["table:borderPainter", "Border Painter", "paint"], ["table:eraser", "Eraser", "erase"]] as const) button(name, label, async () => {
     selectedTable(); paintingBorders = paintingBorders === tool ? false : tool; painter = undefined;
     outlineSelection(); updateToolbar(); setMobileTools(false);
@@ -2539,7 +2556,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     ], values => {
       const sides = ["top", "start", "bottom", "end", "insideH", "insideV"] as const;
       const borders = values.preset === "inherit" ? null : Object.fromEntries(sides.filter(side => values.preset === "all" || values.preset === "none" || values.preset === "outside" && !side.startsWith("inside") || values.preset === "inside" && side.startsWith("inside") || values.preset === side).map(side => [side, { style: values.preset === "none" ? "nil" : borderStyle, width: borderWidth, color: borderColor }]));
-      return result.execute(values.scope === "table" ? { kind: "properties", targetId: table.id, table: { borders } } : { kind: "batch", commands: cells.map(cell => ({ kind: "properties", targetId: cell.id, cell: { borders } })) });
+      return result.execute({ kind: "batch", commands: values.scope === "table" ? setTableBorders(table, borders) : cells.map(cell => ({ kind: "properties", targetId: cell.id, cell: { borders } })) });
     });
   });
   button("table:shading", "Shading", () => {
