@@ -1,6 +1,6 @@
 {
   "name": "@onodocs/editor",
-  "version": "0.6.0-next.1",
+  "version": "0.6.0-next.2",
   "private": false,
   "description": "Customizable OnoDocs browser editor interface.",
   "license": "MIT",
@@ -42,8 +42,8 @@
     "THIRD-PARTY-NOTICES"
   ],
   "dependencies": {
-    "@onodocs/canvas": "0.6.0-next.1",
-    "@onodocs/sdk": "0.6.0-next.1",
+    "@onodocs/canvas": "0.6.0-next.2",
+    "@onodocs/sdk": "0.6.0-next.2",
     "fflate": "^0.8.3"
   },
   "devDependencies": {
