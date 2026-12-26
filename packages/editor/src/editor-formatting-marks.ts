@@ -9,6 +9,8 @@ export function formattingMarks(doc: EditorDocument, view: DocumentView): Docume
     for (const line of lines) {
       const mapping = line.mapping, paragraph = doc.content.get(mapping.paragraphId);
       if (paragraph?.kind !== "paragraph" || !mapping.carets.length) continue;
+      if (mapping.scalars.every(scalar => !scalar.trim()) && doc.content.within(paragraph).descendants().all().some(element =>
+        element.kind === "image" ? element.placement === "inline" : element.kind === "drawing" && ((element.shape ?? element.group)?.layout.wrap ?? "inline") === "inline")) continue;
       const carets = new Map(mapping.carets.map(caret => [caret.scalarOffset, caret]));
       let left = Infinity, right = -Infinity;
       for (const caret of mapping.carets) { left = Math.min(left, caret.x); right = Math.max(right, caret.x); }

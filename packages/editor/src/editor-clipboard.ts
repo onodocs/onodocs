@@ -4,7 +4,9 @@ import type { DocumentEdit, DocumentDrawing, DocumentImage, DocumentQuery, Docum
 type Paragraph = Extract<DocumentEdit, { kind: "paste" }>["paragraphs"][number];
 type Run = Paragraph["runs"][number];
 
-export function readClipboard(html: string, listState = { groups: new Map<string, number>(), next: 0 }): { paragraphs: readonly Paragraph[]; convertedObjects: boolean } {
+type Destination = Readonly<{ headingStyle(level: number): string; bookmarks: ReadonlySet<string> }>;
+
+export function readClipboard(html: string, destination: Destination, listState = { groups: new Map<string, number>(), next: 0 }): { paragraphs: readonly Paragraph[]; convertedObjects: boolean } {
   const template = document.createElement("template");
   template.innerHTML = html;
   const output: Paragraph[] = [];
@@ -21,7 +23,8 @@ export function readClipboard(html: string, listState = { groups: new Map<string
     if (node.nodeType === Node.TEXT_NODE) { append(node.textContent ?? "", inherited, link); return; }
     if (!(node instanceof HTMLElement)) return;
     const tag = node.localName;
-    if (["script", "style", "iframe", "object", "embed", "template", "head", "meta", "link", "noscript"].includes(tag) || node.hidden || node.style.display === "none") return;
+    const wordList = node.getAttribute("style")?.match(/mso-list:\s*(?:(Ignore)|l(\d+)\s+level(\d+))/i);
+    if (["script", "style", "iframe", "object", "embed", "template", "head", "meta", "link", "noscript"].includes(tag) || node.hidden || node.style.display === "none" || wordList?.[1]) return;
     if (tag === "ul" || tag === "ol") {
       flush(); const previous = list;
       const key = node.dataset.onodocsList, group = previous?.group ?? (key === undefined ? undefined : listState.groups.get(key)) ?? listState.next++;
@@ -33,11 +36,22 @@ export function readClipboard(html: string, listState = { groups: new Map<string
     const block = ["p", "div", "section", "article", "blockquote", "pre", "li", "h1", "h2", "h3", "h4", "h5", "h6", "tr"].includes(tag);
     const previousAlignment = alignment, previousPreserve = preserve, previousProperties = properties, previousDropCap = dropCap;
     if (block) { flush(); alignment = undefined; dropCap = node.dataset.onodocsDropCap === undefined ? undefined : JSON.parse(node.dataset.onodocsDropCap); properties = node.dataset.onodocsParagraph ? JSON.parse(node.dataset.onodocsParagraph) : undefined; }
+    const heading = /^h([1-6])$/.exec(tag)?.[1], previousList = list;
+    if (heading) properties = { ...properties, styleId: destination.headingStyle(Number(heading)) };
+    if (wordList) {
+      const label = node.querySelector<HTMLElement>('[style*="mso-list:Ignore" i]'), marker = label?.textContent?.trim() ?? "";
+      const kind = /^\(?([\p{L}]{1,2}|[ivxlcdm]+|\d+)[.)]$/iu.test(marker) ? "decimal" : /^\D?$/u.test(marker) ? "bullet" : undefined;
+      if (kind) {
+        const key = `word:${wordList[2]}`, group = listState.groups.get(key) ?? listState.next++;
+        listState.groups.set(key, group);
+        list = { kind, level: Math.min(8, Number(wordList[3]) - 1), group };
+      } else label!.setAttribute("style", "");
+    }
     const align = node.style.textAlign || node.getAttribute("align");
     if (["left", "center", "right", "justify"].includes(align ?? "")) alignment = align === "justify" ? "both" : align as Paragraph["alignment"];
     preserve ||= tag === "pre" || node.style.whiteSpace.startsWith("pre");
-    const formatting: TextFormatting = { ...inherited, ...htmlFormatting(node) };
-    if (tag === "a") { const target = node.dataset.onodocsBookmark === undefined ? node.getAttribute("href") ?? "" : "#" + node.dataset.onodocsBookmark; link = /^(https?:\/\/|mailto:|#).+/i.test(target) ? target : null; }
+    const formatting: TextFormatting = heading ? {} : { ...inherited, ...htmlFormatting(node) };
+    if (tag === "a") { const target = node.dataset.onodocsBookmark === undefined ? node.getAttribute("href") ?? "" : "#" + node.dataset.onodocsBookmark; link = /^(https?:\/\/|mailto:).+/i.test(target) || target.startsWith("#") && destination.bookmarks.has(target.slice(1)) ? target : null; }
     if (node.dataset.onodocsChart !== undefined) { runs.push({ text: "", chart: JSON.parse(node.dataset.onodocsChart), link: link ?? null }); }
     else if (node.dataset.onodocsEquation !== undefined) { runs.push({ text: node.textContent ?? "", equation: JSON.parse(node.dataset.onodocsEquation) }); }
     else if (tag === "br") {
@@ -57,7 +71,7 @@ export function readClipboard(html: string, listState = { groups: new Map<string
       if ((tag === "td" || tag === "th") && runs.length) runs.push({ text: "\t", formatting });
       for (const child of node.childNodes) walk(child, formatting, link);
     }
-    if (block) { flush(!node.textContent?.trim() && !node.querySelector("p,div,li,tr")); alignment = previousAlignment; properties = previousProperties; dropCap = previousDropCap; }
+    if (block) { flush(!node.textContent?.trim() && !node.querySelector("p,div,li,tr")); alignment = previousAlignment; properties = previousProperties; dropCap = previousDropCap; list = previousList; }
     preserve = previousPreserve;
   };
   const base: TextFormatting = { textEffect: "none", verticalAlignment: "baseline", highlight: "none", bold: false, italic: false, underline: false, strike: false, fontSize: 11, fontFamily: "Calibri", color: "#000000" };
@@ -228,49 +242,59 @@ export function writeClipboard(query: DocumentQuery<"document">, selection: Docu
 
 export type ClipboardCells = TableContent;
 
-export function readClipboardCells(html: string, text: string): ClipboardCells | undefined {
+type ClipboardBlock = ClipboardCells["cells"][number]["blocks"][number];
+
+export function readClipboardBlocks(html: string, destination: Destination): { blocks: readonly ClipboardBlock[]; convertedObjects: boolean } {
   const template = document.createElement("template"); template.innerHTML = html;
   const listState = { groups: new Map<string, number>(), next: 0 };
   for (const [index, list] of [...template.content.querySelectorAll<HTMLElement>("ol,ul")].entries()) list.dataset.onodocsList ??= `clipboard:${index}`;
   const tables = [...template.content.querySelectorAll("table")].filter(table => !table.parentElement?.closest("table"));
-  if (tables.length) {
-    if (tables.length !== 1 || template.content.querySelector("svg,object,iframe")) throw new Error("Paste a single table without embedded objects.");
-    const remainder = template.content.cloneNode(true) as DocumentFragment; remainder.querySelector("table")!.remove();
-    if (remainder.textContent?.trim()) throw new Error("Copy only the table before pasting into cells.");
-    return readTable(tables[0]!);
+  let convertedObjects = false;
+  const blocks = tables.length ? readBlocks(template.content, tables).filter(block => "cells" in block || block.runs.length) : [];
+  return { blocks, convertedObjects };
+  function readBlocks(container: Node, tables: readonly HTMLTableElement[], style = "", bold = false): ClipboardBlock[] {
+    const blocks: ClipboardBlock[] = [], range = document.createRange(); range.setStart(container, 0);
+    for (const next of [...tables, undefined]) {
+      if (next) range.setEndBefore(next); else range.setEnd(container, container.childNodes.length);
+      const wrapper = template.content.ownerDocument.createElement("div"); wrapper.setAttribute("style", style);
+      if (bold && !wrapper.style.fontWeight) wrapper.style.fontWeight = "bold";
+      wrapper.append(range.cloneContents());
+      if (wrapper.childNodes.length) {
+        const content = readClipboard(wrapper.outerHTML, destination, listState);
+        blocks.push(...content.paragraphs); convertedObjects ||= content.convertedObjects;
+      }
+      if (next) { blocks.push(readTable(next)); range.setStartAfter(next); }
+    }
+    return blocks;
   }
   function readTable(table: HTMLTableElement): ClipboardCells {
-    const cells: ClipboardCells["cells"][number][] = [], occupied: number[] = [];
+    const cells: ClipboardCells["cells"][number][] = [], covered = new Set<string>();
     let columns = 0;
     for (const [rowIndex, row] of [...table.rows].entries()) {
       let column = 0;
       for (const cell of row.cells) {
-        while ((occupied[column] ?? 0) > rowIndex) column++;
-        const rowSpan = cell.rowSpan || table.rows.length - rowIndex, columnSpan = cell.colSpan;
-        if (rowIndex + rowSpan > table.rows.length) throw new Error("The clipboard table has an incomplete merged cell.");
+        while (covered.has(`${rowIndex}:${column}`)) column++;
+        const remaining = table.rows.length - rowIndex, rowSpan = Math.min(cell.rowSpan || remaining, remaining), columnSpan = cell.colSpan;
         for (let index = column; index < column + columnSpan; index++) {
-          if ((occupied[index] ?? 0) > rowIndex) throw new Error("The clipboard table has overlapping merged cells.");
-          occupied[index] = rowIndex + rowSpan;
+          if (covered.has(`${rowIndex}:${index}`)) throw new Error("The clipboard table has overlapping merged cells.");
+          for (let row = rowIndex; row < rowIndex + rowSpan; row++) covered.add(`${row}:${index}`);
         }
-        const blocks: ClipboardCells["cells"][number]["blocks"][number][] = [], range = document.createRange(); range.setStart(cell, 0);
         const nested = [...cell.querySelectorAll("table")].filter(value => value.parentElement?.closest("table") === table);
-        for (const next of [...nested, undefined]) {
-          if (next) range.setEndBefore(next); else range.setEnd(cell, cell.childNodes.length);
-          const wrapper = document.createElement("div"); wrapper.setAttribute("style", cell.getAttribute("style") ?? "");
-          if (cell.localName === "th" && !wrapper.style.fontWeight) wrapper.style.fontWeight = "bold";
-          wrapper.append(range.cloneContents());
-          if (wrapper.childNodes.length) blocks.push(...readClipboard(wrapper.outerHTML, listState).paragraphs);
-          if (next) { blocks.push(readTable(next)); range.setStartAfter(next); }
-        }
+        const blocks = readBlocks(cell, nested, cell.getAttribute("style") ?? "", cell.localName === "th");
         cells.push({ row: rowIndex, column, rowSpan, columnSpan, properties: clipboardCellProperties(cell), blocks: blocks.length ? blocks : [{ runs: [] }] });
         column += columnSpan; columns = Math.max(columns, column);
       }
     }
     if (!cells.length) throw new Error("The clipboard table is empty.");
-    if (cells.reduce((area, cell) => area + cell.rowSpan * cell.columnSpan, 0) !== table.rows.length * columns) throw new Error("The clipboard table must form a complete rectangle.");
+    for (let row = 0; row < table.rows.length; row++) for (let column = 0; column < columns; column++) {
+      if (!covered.has(`${row}:${column}`)) cells.push({ row, column, rowSpan: 1, columnSpan: 1, blocks: [{ runs: [] }] });
+    }
     const properties: ClipboardCells["properties"] = table.dataset.onodocsTable ? JSON.parse(table.dataset.onodocsTable) : undefined;
     return { rows: table.rows.length, columns, ...(properties ? { properties } : {}), cells };
   }
+}
+
+export function readClipboardCells(html: string, text: string): ClipboardCells | undefined {
   if (html.trim() || !text.includes("\t")) return;
   const rows: string[][] = []; let row: string[] = [], value = "", quoted = false, closed = false;
   const source = text.replaceAll("\r\n", "\n").replaceAll("\r", "\n");

@@ -6,10 +6,10 @@ const composition = new Set(["index.ts", "application.ts", "editor.ts", "collabo
 const imports = new Map([
   ["@onodocs/sdk", new Set(`
     BibliographyLibrary BibliographySource BibliographySourceEdit CellProperties ChartData CitationEdit CitationInstruction
-    DocumentDifference DocumentDrawing DocumentEdit DocumentElement DocumentFragment DocumentGeometry DocumentImage DocumentParagraph
+    DocumentCell DocumentDifference DocumentDrawing DocumentEdit DocumentElement DocumentFragment DocumentGeometry DocumentImage DocumentLink DocumentParagraph
     DocumentParagraphStyle DocumentQuery DocumentReview DocumentReviewCommand DocumentRun DocumentSelection DocumentTable
     DocumentTextRange DocumentTheme DrawingShadow EquationBorderBoxProperties EquationBoxProperties
-    EquationElement EquationScript EquationSpacingRule EquationTextStyle ParagraphContent ParagraphProperties
+    EquationElement EquationScript EquationSpacingRule EquationTextStyle GeometryFragment ParagraphContent ParagraphProperties
     ParagraphPropertyPatch PropertyPatch QueryResults ReviewFilter ReviewIdentity TableBorder TableContent TextFormatting
     TemplateBinding templateTag textHighlightColors`.trim().split(/\s+/))],
   ["@onodocs/sdk/browser", new Set(["DocumentSource", "PageSource"])],

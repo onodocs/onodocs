@@ -7,7 +7,7 @@ export function createRuler(parent: HTMLElement, current: () => EditorDocument |
   element.className = "page-ruler"; element.hidden = true; element.setAttribute("role", "group"); element.ariaLabel = "Page ruler";
   units.ariaLabel = "Ruler units"; for (const [value, label] of [["cm", "cm"], ["in", "in"], ["pt", "pt"]]) units.add(new Option(label, value));
   scale.className = "ruler-scale"; scale.setAttribute("aria-hidden", "true"); title.className = "ruler-description"; title.textContent = "Measurements from the left page edge"; const markers = document.createElement("div"); markers.className = "ruler-markers"; element.append(scale, markers, title, units); parent.append(element);
-  let frame = 0, previous = "", dragging = false, restoreFocus: string | undefined;
+  let frame = 0, previous = "", dragging = false, adjusting = false, restoreFocus: string | undefined;
   function update(): void {
     if (element.hidden || dragging) return;
     const document = current(), canvas = view(); if (!document?.pageSequence.length || !canvas) return;
@@ -23,7 +23,7 @@ export function createRuler(parent: HTMLElement, current: () => EditorDocument |
     scale.style.left = `${start.x - element.getBoundingClientRect().left}px`; scale.style.width = `${width}px`;
     markers.style.left = scale.style.left; markers.style.width = scale.style.width;
     const focused = markers.contains(element.getRootNode() instanceof ShadowRoot ? (element.getRootNode() as ShadowRoot).activeElement : window.document.activeElement) ? markers.querySelector(":focus")?.getAttribute("data-marker") : undefined;
-    markers.replaceChildren(); markers.onclick = null;
+    markers.replaceChildren(); markers.onclick = null; adjusting = false;
     if (paragraph?.kind === "paragraph" && selection && selectedFrame && editing.enabled() && Math.abs(selectedFrame.transform.b) < 0.001 && Math.abs(selectedFrame.transform.c) < 0.001 && selectedFrame.transform.a > 0) {
       const snapshot = document.snapshot(), properties = paragraph.properties.effective, bounds = selectedFrame.bounds, rtl = selectedFrame.indentation.direction === "rtl", direction = rtl ? -1 : 1;
       const origin = (rtl ? bounds.x + bounds.width : bounds.x) / 20, area = selectedFrame.rectangle.width / 20, pageWidth = page.size.width / 20;
@@ -33,6 +33,10 @@ export function createRuler(parent: HTMLElement, current: () => EditorDocument |
       const special = (delta: number) => delta >= 0 ? { firstLine: delta, hanging: null } : { firstLine: null, hanging: -delta };
       function marker(name: string, label: string, value: number, position: number, minimum: number, maximum: number, commit: (value: number, remove: boolean) => Promise<void>, convert: (x: number) => number, removable = false): void {
         const button = window.document.createElement("button"); button.type = "button"; button.className = "ruler-marker"; button.dataset.marker = name; button.setAttribute("role", "slider"); button.ariaLabel = label; button.setAttribute("aria-valuemin", String(minimum)); button.setAttribute("aria-valuemax", String(maximum)); button.setAttribute("aria-valuenow", String(value)); button.setAttribute("aria-valuetext", `${value.toFixed(1)} points`); button.title = `${label}: ${value.toFixed(1)} pt. Drag or use arrow keys${removable ? "; Delete removes" : ""}.`; button.style.left = `${position / pageWidth * 100}%`;
+        const adjust = (value: number, remove: boolean) => {
+          if (adjusting) return;
+          adjusting = true; void commit(value, remove).finally(() => { restoreFocus = name; schedule(); });
+        };
         const next = (value: number) => Math.round(Math.max(minimum, Math.min(maximum, value)) * 20) / 20;
         button.addEventListener("keydown", event => {
           let valueNext: number | undefined;
@@ -40,7 +44,7 @@ export function createRuler(parent: HTMLElement, current: () => EditorDocument |
           if (event.key === "Home") valueNext = minimum;
           if (event.key === "End") valueNext = maximum;
           const remove = removable && (event.key === "Delete" || event.key === "Backspace");
-          if (valueNext !== undefined || remove) { event.preventDefault(); event.stopPropagation(); void commit(valueNext ?? value, remove).finally(() => { restoreFocus = name; schedule(); }); }
+          if (valueNext !== undefined || remove) { event.preventDefault(); event.stopPropagation(); adjust(valueNext ?? value, remove); }
         });
         button.addEventListener("dblclick", event => { event.stopPropagation(); if (removable) editing.tabs(); });
         button.addEventListener("pointerdown", event => {
@@ -49,7 +53,7 @@ export function createRuler(parent: HTMLElement, current: () => EditorDocument |
           const bounds = markers.getBoundingClientRect(), controller = new AbortController(); let valueNext = value, removed = false;
           const move = (event: PointerEvent) => { const position = (event.clientX - bounds.left) / bounds.width * pageWidth; valueNext = next(convert(position)); removed = removable && (event.clientY < bounds.top - 28 || event.clientY > bounds.bottom + 28); button.style.left = `${position / pageWidth * 100}%`; button.style.opacity = removed ? "0.3" : "1"; button.setAttribute("aria-valuenow", String(valueNext)); button.title = `${label}: ${valueNext.toFixed(1)} pt`; };
           button.addEventListener("pointermove", move, { signal: controller.signal });
-          const finish = (cancel: boolean) => { controller.abort(); dragging = false; if (button.hasPointerCapture(event.pointerId)) button.releasePointerCapture(event.pointerId); if (!cancel && (valueNext !== value || removed)) void commit(valueNext, removed).finally(() => { restoreFocus = name; schedule(); }); else schedule(); };
+          const finish = (cancel: boolean) => { controller.abort(); dragging = false; if (button.hasPointerCapture(event.pointerId)) button.releasePointerCapture(event.pointerId); if (!cancel && (valueNext !== value || removed)) adjust(valueNext, removed); else schedule(); };
           button.addEventListener("pointerup", () => finish(false), { signal: controller.signal }); button.addEventListener("pointercancel", () => finish(true), { signal: controller.signal });
           window.addEventListener("keydown", event => { if (event.key === "Escape") { event.preventDefault(); finish(true); } }, { signal: controller.signal });
           signal.addEventListener("abort", () => finish(true), { once: true, signal: controller.signal });

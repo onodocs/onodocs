@@ -58,3 +58,18 @@ export function setTableBorders(table: DocumentTable, borders: TableBorders | nu
   });
   return [{ kind: "properties" as const, targetId: table.id, table: { borders } }, ...cells];
 }
+
+export function setCellBorders(table: DocumentTable, cells: readonly Cell[], borders: TableBorders | null) {
+  if (!borders) return cells.map(cell => ({ kind: "properties" as const, targetId: cell.id, cell: { borders } }));
+  const ids = new Set(cells.map(cell => cell.id)), all = placedCells(table, table.rows), selected = all.filter(({ cell }) => ids.has(cell.id));
+  return all.flatMap(({ cell, range }) => {
+    const inside = ids.has(cell.id);
+    const changed = Object.fromEntries(sides.flatMap(side => {
+      const shared = selected.some(other => touches(range, other.range, side));
+      if (!inside && !shared) return [];
+      const border = borders[!inside ? opposite[side] : !shared ? side : side === "top" || side === "bottom" ? "insideH" : "insideV"];
+      return border ? [[side, border]] : [];
+    }));
+    return Object.keys(changed).length ? [{ kind: "properties" as const, targetId: cell.id, cell: { borders: changed } }] : [];
+  });
+}
