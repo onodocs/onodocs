@@ -1,5 +1,5 @@
 import { textHighlightColors } from "@onodocs/sdk";
-import type { DocumentEdit, DocumentDrawing, DocumentImage, DocumentQuery, DocumentSelection, DocumentTable, DocumentParagraph, TextFormatting, TableContent, TableBorder, CellProperties, PropertyPatch } from "@onodocs/sdk";
+import type { DocumentEdit, DocumentDrawing, DocumentElement, DocumentImage, DocumentQuery, DocumentSelection, DocumentTable, DocumentParagraph, TextFormatting, TableContent, TableBorder, CellProperties, PropertyPatch } from "@onodocs/sdk";
 
 type Paragraph = Extract<DocumentEdit, { kind: "paste" }>["paragraphs"][number];
 type Run = Paragraph["runs"][number];
@@ -163,17 +163,32 @@ function selectedParagraphs(query: DocumentQuery<"document">, selection: Documen
   return query.paragraphs(start.ordinal, end.ordinal + 1).all();
 }
 
-export function writeClipboard(query: DocumentQuery<"document">, selection: DocumentSelection, media: ClipboardMedia, all = selectedParagraphs(query, selection)): { text: string; html: string } {
-  const last = all.length - 1;
-  const container = document.createElement("div"), text: string[] = [];
+function ancestors({ parent }: DocumentElement) {
+  const elements = new Set<DocumentElement>();
+  for (; parent; parent = parent.parent) elements.add(parent);
+  return elements;
+}
+
+export function writeClipboard(query: DocumentQuery<"document">, selection: DocumentSelection, media: ClipboardMedia): { text: string; html: string } {
+  const all = selectedParagraphs(query, selection), closing = ancestors(all.at(-1)!), container = document.createElement("div");
+  const text = appendBlocks(container, query, all, new Set([...ancestors(all[0]!)].filter(element => closing.has(element))), media, selection);
+  return { text, html: container.innerHTML };
+}
+
+function appendBlocks(container: HTMLElement, query: DocumentQuery<"document">, all: readonly DocumentParagraph[], owners: ReadonlySet<DocumentElement>, media: ClipboardMedia, selection: DocumentSelection): string {
+  const last = all.length - 1, text: string[] = [];
   const lists: { element: HTMLElement; group: string; kind: string }[] = [];
-  let initial: HTMLElement | undefined, initialText = "", initialDropCap: DocumentParagraph["dropCap"];
+  let copied: DocumentTable | undefined, initial: HTMLElement | undefined, initialText = "", initialDropCap: DocumentParagraph["dropCap"];
   const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
   for (let index = 0; index <= last; index++) {
     const paragraph = all[index]!;
     const from = index === 0 ? selection.start.offset : 0, to = index === last ? selection.end.offset : paragraph.text.length;
     const selectedText = paragraph.text.slice(from, to);
     if (initial) text[text.length - 1] += selectedText; else text.push(selectedText);
+    const table = [...ancestors(paragraph)].filter((element): element is DocumentTable => element.kind === "table" && !owners.has(element)).at(-1);
+    if (table && table !== copied) { container.append(clipboardTable(query, table, media).element); lists.length = 0; }
+    copied = table;
+    if (table) continue;
     const list = paragraph.list && ["bullet", "decimal"].includes(paragraph.list.kind) ? paragraph.list : undefined;
     const p = document.createElement(list ? "li" : "p"); p.style.textAlign = paragraph.alignment === "both" ? "justify" : paragraph.alignment; p.style.whiteSpace = "pre-wrap"; p.style.margin = "0";
     const { styleId, ...properties } = paragraph.properties.effective;
@@ -237,7 +252,7 @@ export function writeClipboard(query: DocumentQuery<"document">, selection: Docu
       lists.at(-1)!.element.append(p);
     } else { lists.length = 0; container.append(p); }
   }
-  return { text: text.join("\n"), html: container.innerHTML };
+  return text.join("\n");
 }
 
 export type ClipboardCells = TableContent;
@@ -312,10 +327,18 @@ export function readClipboardCells(html: string, text: string): ClipboardCells |
   return { rows: rows.length, columns, cells: rows.flatMap((row, rowIndex) => row.map((text, column) => ({ row: rowIndex, column, rowSpan: 1, columnSpan: 1, blocks: [{ runs: [{ text }] }] }))) };
 }
 
-export function writeClipboardCells(query: DocumentQuery<"document">, table: DocumentTable, range: Readonly<{ rowIndex: number; columnIndex: number; rowCount: number; columnCount: number }>, media: ClipboardMedia): { text: string; html: string } {
+type CellRange = Readonly<{ rowIndex: number; columnIndex: number; rowCount: number; columnCount: number }>;
+
+export function writeClipboardCells(query: DocumentQuery<"document">, table: DocumentTable, range: CellRange, media: ClipboardMedia): { text: string; html: string } {
+  const { element, text } = clipboardTable(query, table, media, range);
+  return { html: element.outerHTML, text: text.map(row => row.map(value => /["\t\r\n]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value).join("\t")).join("\n") };
+}
+
+function clipboardTable(query: DocumentQuery<"document">, table: DocumentTable, media: ClipboardMedia, range: CellRange = { rowIndex: 0, columnIndex: 0, rowCount: table.rows.length, columnCount: table.rows.reduce((count, row) => row.cells.reduce((count, cell) => Math.max(count, cell.columnIndex + cell.columnSpan), count), 0) }) {
   const output = document.createElement("table"), text = Array.from({ length: range.rowCount }, () => Array<string>(range.columnCount).fill(""));
   const { styleId, look, columnWidths, ...tableProperties } = table.properties.effective;
-  output.dataset.onodocsTable = JSON.stringify({ ...tableProperties, ...(columnWidths ? { columnWidths: columnWidths.slice(range.columnIndex, range.columnIndex + range.columnCount) } : {}) });
+  const widths = columnWidths?.slice(range.columnIndex, range.columnIndex + range.columnCount);
+  output.dataset.onodocsTable = JSON.stringify({ ...tableProperties, ...(widths?.length === range.columnCount && widths.every(width => width! > 0) ? { columnWidths: widths } : {}) });
   output.style.borderCollapse = "collapse";
   const cellsByPosition = new Map<string, DocumentTable["rows"][number]["cells"][number]>();
   for (let i = range.rowIndex; i < range.rowIndex + range.rowCount; i++) for (const cell of table.rows[i]!.cells) {
@@ -323,28 +346,13 @@ export function writeClipboardCells(query: DocumentQuery<"document">, table: Doc
   }
   for (let rowIndex = range.rowIndex; rowIndex < range.rowIndex + range.rowCount; rowIndex++) {
     const row = output.insertRow();
+    let column = range.columnIndex;
     for (const cell of table.rows[rowIndex]!.cells) {
       if (cell.columnIndex < range.columnIndex || cell.columnIndex >= range.columnIndex + range.columnCount) continue;
+      if (cell.columnIndex > column) row.insertCell().colSpan = cell.columnIndex - column;
+      column = cell.columnIndex + cell.columnSpan;
       const merged = cell.mergedRange;
-      if (merged && merged.rowIndex !== rowIndex) {
-        if (cell.text.trim()) throw new Error("This merged cell contains hidden continuation text. Unmerge it before copying.");
-        continue;
-      }
-      const parts: string[] = [], values: string[] = []; let paragraphs: DocumentParagraph[] = [];
-      for (const block of [...cell.children, undefined]) {
-        if (block?.kind === "paragraph") {
-          if (query.within(block).descendants().all().some(item => item.kind !== "run" && item.kind !== "image" && item.kind !== "drawing")) throw new Error("Cell copying supports text, links and nested tables. Select cells without controls, annotations or embedded objects.");
-          paragraphs.push(block); continue;
-        }
-        if (paragraphs.length) {
-          const written = writeClipboard(query, { start: paragraphs[0]!.selection.start, end: paragraphs.at(-1)!.selection.end }, media, paragraphs);
-          parts.push(written.html); values.push(written.text); paragraphs = [];
-        }
-        if (block?.kind === "table") {
-          const written = writeClipboardCells(query, block, { rowIndex: 0, columnIndex: 0, rowCount: block.rows.length, columnCount: block.rows.reduce((count, row) => row.cells.reduce((count, cell) => Math.max(count, cell.columnIndex + cell.columnSpan), count), 0) }, media);
-          parts.push(written.html); values.push(written.text);
-        } else if (block) throw new Error("Cell copying supports text, links and nested tables. Select cells without controls or embedded objects.");
-      }
+      if (merged && merged.rowIndex !== rowIndex) continue;
       const target = row.insertCell(); target.colSpan = cell.columnSpan; target.rowSpan = merged?.rowCount ?? 1;
       const { width, borders: directBorders, ...appearance } = cell.properties.effective;
       const endRow = rowIndex + target.rowSpan, sourceRow = table.rows[rowIndex]!, bottom = target.rowSpan === 1 ? directBorders : cellsByPosition.get(`${endRow - 1}:${cell.columnIndex}`)?.properties.effective.borders;
@@ -356,7 +364,7 @@ export function writeClipboardCells(query: DocumentQuery<"document">, table: Doc
         start: directBorders?.start ?? fallback?.[cell.columnIndex === sourceRow.cells[0]!.columnIndex ? "start" : "insideV"] ?? absent,
         end: directBorders?.end ?? fallback?.[cell.columnIndex + cell.columnSpan === sourceRow.cells.at(-1)!.columnIndex + sourceRow.cells.at(-1)!.columnSpan ? "end" : "insideV"] ?? absent,
       } };
-      target.dataset.onodocsCell = JSON.stringify(properties); target.innerHTML = parts.join("");
+      target.dataset.onodocsCell = JSON.stringify(properties);
       if (properties.shading !== "auto") target.style.backgroundColor = properties.shading;
       if (properties.verticalAlignment) target.style.verticalAlign = properties.verticalAlignment === "center" ? "middle" : properties.verticalAlignment;
       if (properties.noWrap) target.style.whiteSpace = "nowrap";
@@ -364,10 +372,12 @@ export function writeClipboardCells(query: DocumentQuery<"document">, table: Doc
         const margin = properties.margins?.[logical]; if (margin !== undefined) target.style.setProperty(`padding-${physical}`, `${margin}pt`);
         const border = properties.borders?.[logical]; if (border) target.style.setProperty(`border-${physical}`, ["nil", "none"].includes(border.style) ? "none" : `${border.width ?? 0.5}pt ${border.style === "single" ? "solid" : ["double", "dashed", "dotted"].includes(border.style) ? border.style : "solid"} ${border.color ?? "#000000"}`);
       }
-      text[rowIndex - range.rowIndex]![cell.columnIndex - range.columnIndex] = values.join("\n");
+      const paragraphs = query.within(cell).paragraphs().all();
+      if (paragraphs.length) text[rowIndex - range.rowIndex]![cell.columnIndex - range.columnIndex] =
+        appendBlocks(target, query, paragraphs, ancestors(cell), media, { start: paragraphs[0]!.selection.start, end: paragraphs.at(-1)!.selection.end });
     }
   }
-  return { html: output.outerHTML, text: text.map(row => row.map(value => /["\t\r\n]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value).join("\t")).join("\n") };
+  return { element: output, text };
 }
 
 function clipboardCellProperties(cell: HTMLTableCellElement): PropertyPatch<CellProperties> {

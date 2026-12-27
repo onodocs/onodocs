@@ -975,9 +975,17 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     if (tableStyles) { tableStyles.replaceChildren(new Option("No table style", "")); for (const style of doc.tableStyles()) tableStyles.add(new Option(style.name, style.id)); }
     await reviewPanel?.refresh();
   }
+  function cellParagraphs(): readonly DocumentParagraph[] {
+    return selectedTable().cells.flatMap(cell => requireDocument().content.within(cell).paragraphs().all());
+  }
+  function forCells(command: EditorCommand | undefined): EditorCommand | undefined {
+    const paragraphs = command?.kind === "align" || command?.kind === "style" || command?.kind === "list" && command.list !== "decimal" || command?.kind === "properties" && "paragraph" in command;
+    if (!selectedCells || !paragraphs || command.selection) return command;
+    return { kind: "batch", commands: cellParagraphs().map(paragraph => ({ ...command, selection: paragraph.selection })) };
+  }
   async function apply(command: EditorCommand | undefined, update?: (actions: Awaited<ReturnType<typeof transaction>>) => void | Promise<void>, scroll = true, joins = false): Promise<import("@onodocs/sdk").DocumentEditResult | import("@onodocs/sdk").DocumentReviewResult | undefined> {
     let change: import("@onodocs/sdk").DocumentEditResult | import("@onodocs/sdk").DocumentReviewResult | undefined;
-    editable(); const previous = await snapshot();
+    editable(); const previous = await snapshot(); command = forCells(command);
     const edit = command && ("before" in command || "after" in command || "targetId" in command && command.kind !== "field" ||
       command.kind === "table" || command.kind === "batch" || command.kind === "imageProperties" ||
       command.kind === "shapeProperties" || command.kind === "chartProperties" || command.kind === "groupProperties"
@@ -1001,9 +1009,9 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
           const { content } = requireDocument(), table = content.get(command.tableId), cell = table?.kind === "table" && insertedCell(table, command), paragraph = cell && content.within(cell).paragraphs().first();
           if (paragraph) selection = { start: paragraph.selection.start, end: paragraph.selection.start };
         }
-        const propertyOnly = (edit: EditorCommand): boolean => edit.kind === "bibliographyStyle" || edit.kind === "bibliographySource" || edit.kind === "page" || edit.kind === "watermark" || edit.kind === "theme" || edit.kind === "documentProperties" || edit.kind === "properties" || edit.kind === "paragraphStyle" || edit.kind === "batch" && edit.commands.every(propertyOnly);
+        const propertyOnly = (edit: EditorCommand): boolean => edit.kind === "bibliographyStyle" || edit.kind === "bibliographySource" || edit.kind === "page" || edit.kind === "watermark" || edit.kind === "theme" || edit.kind === "documentProperties" || edit.kind === "properties" || edit.kind === "paragraphStyle" || edit.kind === "align" || edit.kind === "style" || edit.kind === "list" || edit.kind === "batch" && edit.commands.every(propertyOnly);
         selectedCells = propertyOnly(command) ? previous.cells : undefined;
-        if (propertyOnly(command) || command.kind === "list" || command.kind === "batch" && command.commands.every(edit => edit.kind === "properties" || edit.kind === "list")) {
+        if (propertyOnly(command)) {
           const bibliographyEdit = (edit: EditorCommand): boolean => edit.kind === "bibliographySource" || edit.kind === "bibliographyStyle" || edit.kind === "batch" && edit.commands.some(bibliographyEdit);
           selection = previous.selection;
           if (bibliographyEdit(command)) {
@@ -2050,19 +2058,16 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     for (const item of styleChoices.filter(style => !filter || style.name.toLocaleLowerCase().includes(filter))) {
       const button = document.createElement("button"); button.type = "button"; button.className = "paragraph-style-card"; button.dataset.styleId = item.id; button.setAttribute("aria-label", `Apply ${styleName(item)}`); styleCard(button, item);
       button.addEventListener("mousedown", event => event.preventDefault());
-      button.addEventListener("click", () => event(() => applyParagraphStyle(item.id))); styleList.append(button);
+      button.addEventListener("click", () => event(() => result.execute({ kind: "style", styleId: item.id }))); styleList.append(button);
     }
     if (!styleList.children.length) { const empty = document.createElement("p"); empty.textContent = "No matching styles."; styleList.append(empty); }
-  }
-  function applyParagraphStyle(styleId: string | null): Promise<unknown> {
-    return selectedCells ? paintParagraphs({ styleId }) : result.execute({ kind: "style", styleId });
   }
   button("styleGallery", "Style gallery", async () => {
     if (root.querySelector(".style-gallery-popup")) return;
     const trigger = controls.get("styleGallery")!, rect = trigger.getBoundingClientRect(), popup = document.createElement("div"), grid = document.createElement("div"); popup.className = "style-gallery-popup"; popup.popover = "auto"; popup.setAttribute("aria-label", "Paragraph styles"); grid.className = "style-gallery-grid";
     for (const item of [{ id: "", name: "Default paragraph" }, ...styleChoices]) {
       const button = document.createElement("button"); button.type = "button"; button.className = "paragraph-style-card"; button.setAttribute("aria-label", `Apply ${styleName(item)}`); styleCard(button, item);
-      button.addEventListener("click", () => { popup.hidePopover(); event(() => applyParagraphStyle(item.id || null)); }); grid.append(button);
+      button.addEventListener("click", () => { popup.hidePopover(); event(() => result.execute({ kind: "style", styleId: item.id || null })); }); grid.append(button);
     }
     const footer = document.createElement("div"), more = document.createElement("button"), create = document.createElement("button"); footer.className = "style-actions"; more.type = create.type = "button"; more.textContent = "Styles pane"; create.textContent = "Create style…";
     more.addEventListener("click", () => { popup.hidePopover(); event(openStylesPane); }); create.addEventListener("click", () => { popup.hidePopover(); event(() => editStyle(true)); }); footer.append(more, create); popup.append(grid, footer);
@@ -2254,11 +2259,8 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
   function indent(paragraphs: readonly DocumentParagraph[], direction: -1 | 1): EditorCommand {
     return { kind: "batch", commands: paragraphs.map(paragraph => paragraph.list ? { kind: "list", selection: paragraph.selection, level: Math.max(0, Math.min(8, paragraph.list.level + direction)) } : { kind: "properties", selection: paragraph.selection, paragraph: { indentStart: Math.max(0, (paragraph.properties.effective.indentStart ?? 0) + direction * 36) } }) };
   }
-  for (const [name, label, direction] of [["decreaseIndent", "Decrease indent", -1], ["increaseIndent", "Increase indent", 1]] as const) button(name, label, () => result.execute(indent(selectedParagraphs(requireDocument().content, requireSelection()), direction)));
+  for (const [name, label, direction] of [["decreaseIndent", "Decrease indent", -1], ["increaseIndent", "Increase indent", 1]] as const) button(name, label, () => result.execute(indent(selectedCells ? cellParagraphs() : selectedParagraphs(requireDocument().content, requireSelection()), direction)));
   select("lineSpacing", "Line spacing", [1, 1.15, 1.5, 2, 2.5, 3].map(value => ({ value: String(value), label: String(value) })), value => value === "custom" ? Promise.resolve() : result.execute({ kind: "properties", paragraph: { lineSpacing: { multiple: Number(value) } } }));
-  function paintParagraphs(paragraph: ParagraphPropertyPatch): Promise<unknown> {
-    return result.execute(selectedCells ? { kind: "batch", commands: selectedTable().cells.flatMap(cell => requireDocument().content.within(cell).paragraphs().map(p => ({ kind: "properties" as const, selection: p.selection, paragraph }))) } : { kind: "properties", paragraph });
-  }
   function updateZoom(): void {
     if (!canvas?.view || !doc) return;
     for (const [view, viewport] of [[canvas.view, preview], [splitView, splitPages]] as const) {
@@ -2428,7 +2430,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     return form("Paragraph shading", [
       { name: "fill", label: "Fill", value: "color", choices: [{ value: "color", label: "Color" }, { value: "auto", label: "No color" }, { value: "inherit", label: "Use style shading" }] },
       { name: "color", label: "Color", type: "color", value: shading && shading !== "auto" ? shading : "#d9eaf7" }
-    ], values => paintParagraphs({ shading: values.fill === "inherit" ? null : values.fill === "auto" ? "auto" : values.color! }));
+    ], values => result.execute({ kind: "properties", paragraph: { shading: values.fill === "inherit" ? null : values.fill === "auto" ? "auto" : values.color! } }));
   });
   button("paragraphBorders", "Paragraph borders", () => {
     const paragraph = requireDocument().content.get(requireSelection().start.paragraphId), borders = paragraph?.kind === "paragraph" ? paragraph.properties.effective.borders : undefined;
@@ -2442,7 +2444,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     ], values => {
       const sides = ["top", "left", "bottom", "right", "between", "bar"] as const;
       const borders = values.preset === "inherit" ? null : Object.fromEntries(sides.filter(side => ["all", "box", "none"].includes(values.preset!) || side === values.preset).map(side => [side, { style: values.preset === "none" || side === "bar" || values.preset === "box" && side === "between" ? "nil" : values.style!, width: Number(values.width), color: values.color!, space: values.preset === "none" || side === "bar" || values.preset === "box" && side === "between" ? 0 : Number(values.space) }]));
-      return paintParagraphs({ borders });
+      return result.execute({ kind: "properties", paragraph: { borders } });
     });
   });
   button("paragraph", "Paragraph settings", () => {
@@ -2464,7 +2466,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
   });
   button("tabs", "Tab stops", () => {
     const document = requireDocument(), selection = requireSelection(), snapshot = document.snapshot();
-    const selected = selectedCells ? selectedTable().cells.flatMap(cell => document.content.within(cell).paragraphs().all()) : selectedParagraphs(snapshot, selection);
+    const selected = selectedCells ? cellParagraphs() : selectedParagraphs(snapshot, selection);
     let read: () => NonNullable<import("@onodocs/sdk").ParagraphProperties["tabStops"]>;
     const interval = document.content.first()!.defaultTabStop;
     return form("Tab stops", [{ name: "interval", label: "Default spacing (points, whole document)", type: "number", min: "0.05", step: "0.05", value: String(interval) }], async values => {
@@ -3982,7 +3984,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       remember(undo, previous); clearHistory(redo); formatting = {}; focus(operation?.scroll); changed({ restored: true }); report("Document restored.");
     }); },
     newDocument(operation) { return enqueue(async () => { checkOperation(operation); if (mode !== "edit") throw new Error("Creating a document requires editing mode."); const signal = operation?.signal ? AbortSignal.any([lifetime.signal, operation.signal]) : lifetime.signal; await mount(await newDocumentModel(signal), signal); filename = "document.docx"; clearHistory(undo); clearHistory(redo); formatting = {}; focus(operation?.scroll); report("Ready."); }); },
-    execute(command, update, operation) { return enqueue(async () => { checkOperation(operation); const target = command && "selection" in command ? command.selection ?? operation?.selection : operation?.selection; if (target) selection = target; return apply(command, async () => { await update?.(); operation?.signal?.throwIfAborted(); }, operation?.scroll); }); },
+    execute(command, update, operation) { return enqueue(async () => { checkOperation(operation); const target = command && "selection" in command ? command.selection ?? operation?.selection : operation?.selection; if (target) selection = target; if (operation?.selection) selectedCells = undefined; return apply(command, async () => { await update?.(); operation?.signal?.throwIfAborted(); }, operation?.scroll); }); },
     decideJournal(steps, revisions, accept, operation) { return enqueue(async () => {
       checkOperation(operation);
       if (!options.onTransaction || mode !== "edit" && mode !== "review") throw new Error("Review is unavailable.");
