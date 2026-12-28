@@ -1,12 +1,17 @@
+import { editorIcons } from "./editor-icons.js";
 import type { EditorDocument } from "./editor-model.js";
 import type { DocumentSelection, DocumentTextRange } from "@onodocs/sdk";
 import type { DocumentView } from "@onodocs/canvas";
 
 export function createNavigationPane(current: () => EditorDocument, view: () => DocumentView | undefined, select: (selection: DocumentSelection) => void, close: () => void) {
+  function icon(name: string): string {
+    return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${editorIcons[name]}</svg>`;
+  }
   const element = document.createElement("aside"), header = document.createElement("header"), title = document.createElement("strong"), dismiss = document.createElement("button");
   element.className = "navigation-pane"; element.setAttribute("part", "navigation"); element.setAttribute("aria-label", "Navigation"); title.textContent = "Navigation";
-  dismiss.type = "button"; dismiss.textContent = "×"; dismiss.setAttribute("aria-label", "Close Navigation"); dismiss.addEventListener("click", close); header.append(title, dismiss);
+  dismiss.type = "button"; dismiss.innerHTML = icon("outline:close"); dismiss.setAttribute("aria-label", "Close Navigation"); dismiss.addEventListener("click", close); header.append(title, dismiss);
   const search = document.createElement("input"), tabs = document.createElement("div"), content = document.createElement("div"), count = document.createElement("p"), arrows = document.createElement("div");
+  const field = document.createElement("div"); field.className = "navigation-search"; field.innerHTML = icon("find"); field.append(search);
   search.type = "search"; search.placeholder = "Search document"; search.setAttribute("aria-label", "Search document"); tabs.className = "navigation-tabs"; tabs.setAttribute("role", "tablist"); tabs.setAttribute("aria-label", "Navigation views");
   content.className = "navigation-list"; content.setAttribute("role", "tabpanel"); count.setAttribute("role", "status"); arrows.className = "navigation-arrows";
   let active = "Headings", snapshot: ReturnType<EditorDocument["snapshot"]> | undefined, selected = -1;
@@ -22,12 +27,24 @@ export function createNavigationPane(current: () => EditorDocument, view: () => 
     active = values[event.key === "Home" ? 0 : event.key === "End" ? values.length - 1 : (index + (event.key === "ArrowLeft" ? -1 : 1) + values.length) % values.length]!; render(); buttons.get(active)!.focus();
   });
   const previous = document.createElement("button"), next = document.createElement("button");
-  for (const [button, label, symbol, direction] of [[previous, "Previous result", "↑", -1], [next, "Next result", "↓", 1]] as const) { button.type = "button"; button.textContent = symbol; button.setAttribute("aria-label", label); button.addEventListener("click", () => choose((selected + direction + matches.length) % matches.length)); }
+  for (const [button, label, symbol, direction] of [[previous, "Previous result", "outline:up", -1], [next, "Next result", "outline:down", 1]] as const) {
+    button.type = "button"; button.innerHTML = icon(symbol); button.setAttribute("aria-label", label);
+    button.addEventListener("click", () => move(direction));
+  }
   const caseLabel = document.createElement("label"), matchCase = document.createElement("input"); matchCase.type = "checkbox"; caseLabel.className = "navigation-case"; caseLabel.append(matchCase, "Match case"); matchCase.addEventListener("change", () => { active = "Results"; render(); });
-  arrows.append(count, previous, next); element.append(header, search, caseLabel, tabs, arrows, content);
+  arrows.append(count, previous, next); element.append(header, field, caseLabel, tabs, arrows, content);
+  function updateCount(): void {
+    const total = `${matches.length} ${matches.length === 1 ? "result" : "results"}`;
+    count.textContent = !search.value ? "Enter text to search" : selected < 0 ? total : `${selected + 1} of ${total}`;
+  }
+  function move(direction: -1 | 1): void {
+    if (!matches.length) return;
+    const from = selected < 0 && direction < 0 ? 0 : selected;
+    choose((from + direction + matches.length) % matches.length);
+  }
   function choose(index: number): void {
     const match = matches[index]; if (!match) return; selected = index; select(match.selection);
-    count.textContent = `${index + 1} of ${matches.length} results`;
+    updateCount();
     for (const [at, button] of [...content.querySelectorAll("button")].entries()) button.setAttribute("aria-current", String(at === index));
   }
   function render(): void {
@@ -42,7 +59,7 @@ export function createNavigationPane(current: () => EditorDocument, view: () => 
     }
     if (active === "Results") {
       matches = search.value ? doc.content.findText(matchCase.checked ? search.value : new RegExp(search.value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu")).all() : []; selected = -1;
-      count.textContent = search.value ? `${matches.length} results` : "Enter text to search"; previous.disabled = next.disabled = !matches.length;
+      updateCount(); previous.disabled = next.disabled = !matches.length;
       for (const [index, match] of matches.entries()) {
         const button = item("", () => choose(index)), excerpt = document.createElement("span"), highlight = document.createElement("mark"); highlight.textContent = match.text;
         excerpt.append(match.paragraph.text.slice(Math.max(0, match.start - 30), match.start), highlight, match.paragraph.text.slice(match.end, match.end + 60)); button.append(excerpt);
@@ -51,7 +68,7 @@ export function createNavigationPane(current: () => EditorDocument, view: () => 
     if (!content.children.length) { const empty = document.createElement("p"); empty.textContent = active === "Headings" ? "Apply a heading style to create document navigation." : active === "Results" && search.value ? "No matches." : ""; content.append(empty); }
   }
   search.addEventListener("input", () => { active = "Results"; render(); });
-  search.addEventListener("keydown", event => { if (event.key === "Enter") { event.preventDefault(); choose((selected + (event.shiftKey ? -1 : 1) + matches.length) % matches.length); search.focus(); } });
+  search.addEventListener("keydown", event => { if (event.key === "Enter") { event.preventDefault(); move(event.shiftKey ? -1 : 1); search.focus(); } });
   element.addEventListener("keydown", event => { if (event.key === "Escape") { event.preventDefault(); close(); } });
   return { element, focusSearch() { active = "Results"; render(); search.focus(); search.select(); }, refresh() { const next = current().snapshot(); if (snapshot === next) return; snapshot = next; render(); } };
 }

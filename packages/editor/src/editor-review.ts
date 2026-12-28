@@ -1,4 +1,5 @@
 import type { DocumentDifference, DocumentReview, DocumentReviewCommand, DocumentSelection, ReviewFilter, ReviewIdentity } from "@onodocs/sdk";
+import { editorIcons } from "./editor-icons.js";
 import type { EditorDocument, EditorMode } from "./editor-model.js";
 
 interface ReviewActions {
@@ -28,12 +29,55 @@ export function createReviewPanel(root: ShadowRoot, editor: ReviewActions, optio
   status.className = "review-status"; status.setAttribute("role", "status"); header.append(heading); panel.append(header, tabs, content, status); root.append(panel);
   const style = document.createElement("style"); style.textContent = `
 :host([data-review-open=true]){display:grid;grid-template-columns:minmax(0,1fr) 350px}:host([data-review-open=true])>nav,:host([data-review-open=true])>footer{grid-column:1/-1;min-width:0}:host([data-review-open=true])>main{grid-column:1;grid-row:2;width:calc(100% - 40px)}
-.review-panel{min-width:0;grid-column:2;grid-row:2;align-self:start;position:sticky;top:var(--editor-toolbar-height,164px);max-height:calc(100dvh - var(--editor-toolbar-height,164px) - 20px);min-height:300px;display:flex;flex-direction:column;margin:20px 16px 20px 0;background:white;border:1px solid #d7dce2;border-radius:8px;box-shadow:0 2px 8px #17212d08;overflow:hidden}.review-panel header{display:flex;align-items:center;justify-content:space-between;padding:14px 16px 8px}.review-panel h2{font-size:18px;margin:0}.review-panel h3{font-size:14px;margin:0 0 10px}.review-panel p{white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0;line-height:1.5}.review-panel small{color:#66717f;line-height:1.5}.review-panel article>small{display:block;margin-top:8px}.review-panel button{border:1px solid #dce1e6;height:auto;min-height:32px;padding:5px 9px}.review-panel button.primary{background:var(--onodocs-accent,#a33327);color:white;border-color:transparent}.review-panel button.primary:hover{background:#87291f}.review-panel button.quiet{border-color:transparent;color:#566373}.review-panel button:disabled{opacity:.45}.review-tabs{display:flex;gap:2px;padding:0 10px;border-bottom:1px solid #e4e7eb}.review-tabs button{flex:1;border:0;border-radius:0;border-bottom:2px solid transparent;font-size:12px;padding:10px 5px}.review-tabs button[aria-selected=true]{border-bottom-color:var(--onodocs-accent,#a33327);color:var(--onodocs-accent,#a33327);font-weight:600}.review-content{padding:16px;overflow:auto;min-height:0}.review-panel .review-filters{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px}.review-panel .review-filters label{margin:0;font-size:12px}.review-panel .review-filters select{border:1px solid #cbd3dc;min-width:0;width:100%;background:white}.review-panel .review-summary{color:#66717f;font-size:12px;margin:0 0 12px}.review-panel .review-empty{padding:20px 0;color:#66717f}.review-panel .review-actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}.review-panel article{padding:14px 12px;border:1px solid #e1e5ea;border-radius:6px;margin-top:12px;background:#fff}.review-panel article[data-active=true]{border-color:var(--onodocs-accent,#a33327);box-shadow:0 0 0 1px var(--onodocs-accent,#a33327)}.review-panel article[data-resolved=true]{background:#f6f7f9}.review-panel .review-author{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}.review-panel .review-author strong{font-weight:600;overflow-wrap:anywhere}.review-panel .review-badge{background:#edf3f0;color:#376656;font-size:11px;padding:3px 6px;border-radius:4px;white-space:nowrap}.review-panel .reply{margin-top:12px;padding-left:10px;border-left:2px solid #e4e7eb}.review-panel label{display:grid;gap:6px;margin-top:12px}.review-panel input,.review-panel textarea{position:static;opacity:1;width:100%;height:auto;min-height:36px;padding:8px;border:1px solid #cbd3dc;background:white;border-radius:5px;resize:vertical;font:inherit;line-height:1.5;pointer-events:auto}.review-panel textarea{min-height:76px}.review-panel input[type=file]{font-size:12px}.review-panel .review-toggle{display:flex;align-items:center;gap:8px;font-size:12px;color:#66717f;margin:12px 0}.review-panel input[type=checkbox]{width:16px;min-height:16px;margin:0}.review-panel .review-status:empty{display:none}.review-panel .review-status{padding:10px 16px;border-top:1px solid #e4e7eb;margin:0;font-size:12px}.review-panel .comparison-before{border-left:3px solid #bd655a;padding-left:9px}.review-panel .comparison-after{border-left:3px solid #418877;padding-left:9px}
+.review-panel{min-width:0;grid-column:2;grid-row:2;align-self:start;position:sticky;top:var(--editor-toolbar-height,164px);max-height:calc(100dvh - var(--editor-toolbar-height,164px) - 20px);min-height:300px;display:flex;flex-direction:column;margin:20px 16px 20px 0;background:white;border:1px solid #d7dce2;border-radius:8px;box-shadow:0 2px 8px #17212d08;overflow:hidden}
+.review-panel header{display:flex;align-items:center;justify-content:space-between;padding:12px 12px 4px 16px}
+.review-panel h2,.review-panel h3{font:inherit;font-weight:500;margin:0}
+.review-panel h3{margin-bottom:8px}
+.review-panel p{white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0}
+.review-panel small{color:#66717f;line-height:1.5}
+.review-panel article>small{display:block;margin-top:8px}
+.review-panel button,.review-panel select,.review-panel input,.review-panel textarea{letter-spacing:inherit}
+.review-panel button{border:1px solid #dce1e6;height:auto;min-height:32px;padding:4px 8px;font-weight:500;border-radius:4px}
+.review-panel button.primary{background:var(--onodocs-accent,#a33327);color:white;border-color:transparent}
+.review-panel button.primary:hover:not(:disabled){background:var(--onodocs-accent-hover,color-mix(in srgb,var(--onodocs-accent,#a33327) 85%,black))}
+.review-panel button.primary:active:not(:disabled){background:var(--onodocs-accent-pressed,color-mix(in srgb,var(--onodocs-accent,#a33327) 70%,black))}
+.review-panel button.quiet{border-color:transparent;color:#566373}
+.review-panel button:disabled{opacity:.45}
+.review-panel header button{width:32px;padding:0;border:0}
+.review-panel header svg{width:20px;height:20px}
+.review-tabs{display:flex;gap:4px;padding:0 12px;border-bottom:1px solid #e4e7eb}
+.review-tabs button{flex:1;border:0;border-radius:0;border-bottom:2px solid transparent;padding:8px 4px}
+.review-tabs button[aria-selected=true]{border-bottom-color:var(--onodocs-accent,#a33327);color:var(--onodocs-accent,#a33327)}
+.review-content{padding:16px;overflow:auto;min-height:0}
+.review-panel .review-filters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:12px}
+.review-panel .review-filters label{margin:0}
+.review-panel .review-filters select{border:1px solid #cbd3dc;min-width:0;width:100%;max-width:none;background:white}
+.review-panel .review-summary{color:#66717f;margin:0 0 12px}
+.review-panel .review-empty{color:#66717f;margin:0}
+.review-panel .review-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.review-panel article{padding:12px;border:1px solid #e1e5ea;border-radius:6px;margin-top:12px;background:#fff}
+.review-panel article[data-active=true]{border-color:var(--onodocs-accent,#a33327);box-shadow:0 0 0 1px var(--onodocs-accent,#a33327)}
+.review-panel article[data-resolved=true]{background:#f6f7f9}
+.review-panel .review-author{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
+.review-panel .review-author strong{font-weight:500;overflow-wrap:anywhere}
+.review-panel .review-badge{background:#edf3f0;color:#376656;font-size:12px;line-height:16px;padding:4px 6px;border-radius:4px;white-space:nowrap}
+.review-panel .reply{margin-top:12px;padding-left:12px;border-left:2px solid #e4e7eb}
+.review-panel label{display:grid;gap:4px;margin-top:12px}
+.review-panel input,.review-panel textarea{position:static;opacity:1;width:100%;min-width:0;height:auto;min-height:36px;padding:8px;border:1px solid #cbd3dc;background:white;border-radius:6px;resize:vertical;font:inherit;pointer-events:auto}
+.review-panel textarea{min-height:76px}
+.review-panel input[type=file]{cursor:pointer;padding:8px 12px;margin-bottom:12px}
+.review-panel input::file-selector-button{font:inherit;font-weight:500;border:0;background:transparent;color:var(--onodocs-accent,#a33327);padding:0;margin-inline-end:12px;cursor:pointer}
+.review-panel .review-toggle{display:flex;align-items:center;gap:8px;color:#66717f;margin:12px 0}
+.review-panel input[type=checkbox]{width:16px;min-height:16px;margin:0}
+.review-panel .review-status:empty{display:none}
+.review-panel .review-status{padding:8px 16px;border-top:1px solid #e4e7eb;margin:0;font-size:12px}
+.review-panel .comparison-before{border-left:3px solid #bd655a;padding-left:9px}
+.review-panel .comparison-after{border-left:3px solid #418877;padding-left:9px}
 @media(max-width:900px){:host([data-review-open=true]){grid-template-columns:minmax(0,1fr)}:host([data-review-open=true])>main{grid-column:1;grid-row:3;width:calc(100% - 24px)}.review-panel{grid-column:1;grid-row:2;position:static;max-height:460px;min-height:0;margin:12px}.review-panel button{min-height:44px}.review-content{padding:12px 16px}.review-panel header{padding-top:12px}}
 `; root.append(style);
   let state: DocumentReview | undefined, activeTab: ReviewPanelTab = "comments", activeComment: string | undefined, activeRevision: string | undefined, showResolved = false;
   let authorFilter = editor.reviewFilter.author, typeFilter = editor.reviewFilter.revisionType ?? "all", activeRevisionSelection: string | undefined;
-  let comparison: { query: unknown; name: string; differences: readonly DocumentDifference[] } | undefined;
+  let comparison: { query: unknown; files: FileList; differences: readonly DocumentDifference[] } | undefined;
   const drafts = new Map<string, string>(), tabButtons = new Map<ReviewPanelTab, HTMLButtonElement>();
   let pending = Promise.resolve();
   const run = (action: () => Promise<unknown>) => { pending = pending.then(async () => { if (signal.aborted) return; status.textContent = ""; await action(); }).catch(error => { if (!signal.aborted) status.textContent = error instanceof Error ? error.message : String(error); }); };
@@ -53,7 +97,12 @@ export function createReviewPanel(root: ShadowRoot, editor: ReviewActions, optio
     node.readOnly = editor.mode !== "edit" && editor.mode !== "review"; node.addEventListener("input", () => drafts.set(key, node.value), { signal }); field.append(node); parent.append(field); return node;
   }
   function visibility(visible: boolean): void { panel.hidden = !visible; if (visible) editor.element.setAttribute("data-review-open", "true"); else editor.element.removeAttribute("data-review-open"); }
-  button(header, "Close", async () => { visibility(false); root.querySelector<HTMLButtonElement>('button[role=tab][aria-label=Review]')?.focus(); }, false, "quiet").setAttribute("aria-label", "Close review pane");
+  const close = button(header, "", async () => {
+    visibility(false);
+    root.querySelector<HTMLButtonElement>('button[role=tab][aria-label=Review]')?.focus();
+  });
+  close.setAttribute("aria-label", "Close review pane");
+  close.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">${editorIcons["outline:close"]}</svg>`;
   for (const [key, label] of [["comments", "Comments"], ["changes", "Changes"], ["compare", "Compare"]] as const) {
     const tab = button(tabs, label, async () => show(key)); tab.setAttribute("role", "tab"); tab.id = `review-tab-${key}`; tab.setAttribute("aria-controls", content.id); tabButtons.set(key, tab);
     tab.addEventListener("keydown", event => { const keys = [...tabButtons.keys()]; let index = keys.indexOf(key); if (event.key === "ArrowRight") index++; else if (event.key === "ArrowLeft") index--; else if (event.key === "Home") index = 0; else if (event.key === "End") index = keys.length - 1; else return; event.preventDefault(); const next = keys[(index + keys.length) % keys.length]!; run(async () => { await show(next); tabButtons.get(next)!.focus(); }); }, { signal });
@@ -141,10 +190,19 @@ export function createReviewPanel(root: ShadowRoot, editor: ReviewActions, optio
       }
     } else if (activeTab === "changes") {
       const items = revisionItems();
-      text(content, `${items.length} pending ${items.length === 1 ? "change" : "changes"}`, "p").className = "review-summary";
-      text(content, mode === "edit" ? state.tracking ? "Your text and formatting edits are being recorded." : "Turn on Track changes in the Review ribbon before editing to record your changes." : "Switch to Editing to record new changes.", "p").className = "review-summary";
-      if (items.length) { const all = actions(content); button(all, "Accept shown", () => decide(true, "shown"), readOnly); button(all, "Reject shown", () => decide(false, "shown"), readOnly); }
-      else text(content, state.revisions.length ? "No changes match these filters." : "No changes to review.").className = "review-empty";
+      const guidance = mode !== "edit" ? "Switch to Editing to record new edits."
+        : state.tracking ? "Your text and formatting edits are being recorded."
+        : "Turn on Track changes in the Review ribbon to record edits.";
+      if (items.length) {
+        text(content, `${items.length} pending ${items.length === 1 ? "change" : "changes"}`).className = "review-summary";
+        text(content, guidance).className = "review-summary";
+        const all = actions(content);
+        button(all, "Accept shown", () => decide(true, "shown"), readOnly);
+        button(all, "Reject shown", () => decide(false, "shown"), readOnly);
+      } else {
+        const message = state.revisions.length ? "No changes match these filters." : `No pending changes. ${guidance}`;
+        text(content, message).className = "review-empty";
+      }
       for (const { revision, ids } of items) {
         const article = document.createElement("article"); article.dataset.active = String(activeRevision === revision.id); content.append(article); text(article, revision.author || "Unnamed reviewer", "strong"); text(article, ({ insert: "Inserted text", delete: "Deleted text", moveFrom: "Moved from here", moveTo: "Moved here", format: "Formatting change", paragraphFormat: "Paragraph formatting" } as Record<string, string>)[revision.kind] ?? "Document change", "p").className = "review-summary"; text(article, revision.text);
         if (revision.selection) button(article, "Go to change", async () => { activeRevision = revision.id; editor.select(revision.selection!); activeRevisionSelection = JSON.stringify(editor.selection); await refresh(); }, false, "quiet", true);
@@ -153,9 +211,17 @@ export function createReviewPanel(root: ShadowRoot, editor: ReviewActions, optio
     } else if (activeTab === "compare") {
       text(content, "Compare documents", "h3"); text(content, "Choose an earlier Word document to see what changed in the current document.", "p").className = "review-summary";
       const label = document.createElement("label"), file = document.createElement("input"); text(label, "Earlier document", "span"); file.type = "file"; file.accept = ".docx"; file.setAttribute("aria-label", "Compare Word document"); label.append(file); content.append(label);
-      file.addEventListener("change", () => run(async () => { const selected = file.files?.[0]; if (selected) await compare(selected); }), { signal });
+      const selected = comparison?.files ?? file.files!;
+      file.files = selected;
+      if (selected.length) file.title = selected[0]!.name;
+      if (focused?.type === "file") file.focus({ preventScroll: true });
+      file.addEventListener("change", () => {
+        const files = file.files!;
+        file.files = selected;
+        if (files.length) run(() => compare(files));
+      }, { signal });
       if (comparison) {
-        text(content, comparison.name, "p"); text(content, `Comparison (${comparison.differences.length})`, "h3");
+        text(content, `Comparison (${comparison.differences.length})`, "h3");
         if (!comparison.differences.length) text(content, "No text or formatting differences.").className = "review-empty";
         for (const difference of comparison.differences) { const article = document.createElement("article"); content.append(article); text(article, ({ insert: "Added", delete: "Removed", replace: "Text changed", format: "Formatting changed" })[difference.kind], "strong"); if (difference.before) { text(article, "Earlier", "small"); text(article, difference.before).className = "comparison-before"; } if (difference.after) { text(article, "Current", "small"); text(article, difference.after).className = "comparison-after"; } if (difference.afterSelection) button(actions(article), "Go to difference", async () => editor.select(difference.afterSelection!), false, "quiet", true); }
       }
@@ -178,6 +244,16 @@ export function createReviewPanel(root: ShadowRoot, editor: ReviewActions, optio
     if (!comment) throw new Error("Choose a comment thread first.");
     await editor.review({ kind: "deleteCommentThread", id: comment.id }); activeComment = undefined; await refresh();
   }
-  async function compare(source: File): Promise<void> { const current = editor.document!, query = current.snapshot(), differences = await editor.compare(source); if (editor.document !== current || current.snapshot() !== query) return; comparison = { query, name: source.name, differences }; await show("compare"); }
+  async function compare(files: FileList): Promise<void> {
+    const current = editor.document!, query = current.snapshot(), source = files[0]!;
+    try {
+      const differences = await editor.compare(source);
+      if (editor.document !== current || current.snapshot() !== query) return;
+      comparison = { query, files, differences };
+      await refresh();
+    } catch (error) {
+      throw new Error(`Could not compare ${source.name}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+    }
+  }
   return { hide() { visibility(false); }, get state() { return state; }, async setMode() { visibility(editor.mode === "review"); await refresh(); }, async toggle() { visibility(!!panel.hidden); await refresh(); }, show, navigate, decide, deleteComment, get filters() { return { author: authorFilter, type: typeFilter, resolved: showResolved }; }, async setFilters(author: string | undefined, type: string, resolved: boolean) { await editor.setReviewDisplay(editor.reviewDisplay, undefined, { ...(author === undefined ? {} : { author }), ...(type === "all" ? {} : { revisionType: type as "text" | "moves" | "format" }) }); showResolved = resolved; await show("changes"); }, async newComment() { await show("comments"); content.querySelector<HTMLTextAreaElement>('textarea[aria-label="New comment"]')?.focus(); }, refresh };
 }
