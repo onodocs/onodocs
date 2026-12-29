@@ -33,14 +33,14 @@ import { diagramContent, diagramGallery } from "./editor-diagrams.js";
 import { shapeCatalog, shapeGallery } from "./editor-shapes.js";
 import { documentStyleSets, documentSpacingSets, documentStyleCommands, documentThemes, documentFontSets, documentThemeCommands, themeColorLabels, coverPageDesigns, coverPageParagraphs, defaultDesignCommands, type DefaultDocumentDesign } from "./editor-design.js";
 import { showBookmarks } from "./editor-bookmarks.js";
-import { linkEdit, selectedLink } from "./editor-link.js";
+import { linkDetails, linkEdit, selectedLink } from "./editor-link.js";
 import { openDocument, type BrowserDocument, type BrowserDocumentState, type BrowserInput, type BrowserOptions } from "@onodocs/sdk/browser";
 import { createSelectionPane } from "./editor-selection.js";
 import { createOutline } from "./editor-outline.js";
 import { createNavigationPane } from "./editor-navigation.js";
 import { formattingMarks } from "./editor-formatting-marks.js";
 import { createDocument, type CanvasDocument, type DocumentView, type DocumentAttachment } from "@onodocs/canvas";
-import type { DocumentCell, DocumentEdit, GeometryFragment, DocumentParagraph, DocumentSelection, DocumentTable, TableBorder, TextFormatting, ParagraphPropertyPatch, DocumentParagraphStyle } from "@onodocs/sdk";
+import type { DocumentCell, DocumentEdit, DocumentImage, GeometryFragment, DocumentParagraph, DocumentSelection, DocumentTable, TableBorder, TextFormatting, ParagraphPropertyPatch, DocumentParagraphStyle } from "@onodocs/sdk";
 import { decodeSnapshot, compareDocuments, copyFragment, fragmentEdit, fragmentJSON, createDocumentModel, createDocument as inspectBlank, reviewSelection, textHighlightColors, standardTableStyles } from "@onodocs/sdk";
 import { createForm, createFormDefinition, type DocumentForm, type FormAnswers, type FormDefinition } from "@onodocs/sdk/forms";
 import { createFormPanel } from "./form-panel.js";
@@ -60,10 +60,37 @@ export type EditorCommand = DocumentEdit extends infer T ? T extends DocumentEdi
 export interface EditorReviewOptions {
   readonly identity: () => import("@onodocs/sdk").ReviewIdentity;
 }
+type DialogActions<Input> = Readonly<{
+  signal: AbortSignal;
+  cancel(): void;
+  apply: (input: Input) => Promise<void>;
+}>;
+type EditorDialog<K, Data, Input> = Readonly<Data & { kind: K }> & DialogActions<Input>;
+type PictureValues = Readonly<{ width: number; height: number; rotation: number; description: string }>;
+type WrapValues = Readonly<{
+  wrap: NonNullable<DocumentImage["layout"]["wrap"]>;
+  side: NonNullable<DocumentImage["layout"]["wrapSide"]>;
+  distances: Readonly<{ top: number; bottom: number; left: number; right: number }>;
+}>;
+type ColumnValues = Readonly<{ columnIndex: number; width: number }>;
+export type EditorUIRequest =
+  | EditorDialog<"imageTools", {
+      imageId: string; initial: PictureValues; lockAspectRatio: boolean;
+    }, PictureValues | { readonly remove: true }>
+  | EditorDialog<"picture:wrap", { imageId: string; initial: WrapValues }, WrapValues>
+  | EditorDialog<"table:columnWidth", {
+      tableId: string; cellId: string; cells?: EditorCellSelection; widths: readonly number[]; initial: ColumnValues;
+    }, ColumnValues>
+  | EditorDialog<"link", {
+      selection: DocumentSelection; range: DocumentSelection; text: string;
+      initial: string | null; mixed: boolean; bookmarks: readonly string[];
+    }, string | null>;
 export interface EditorOptions {
+  readonly ui?: { readonly onRequest?: (request: EditorUIRequest) => boolean };
   readonly container: HTMLElement;
   readonly document?: BrowserOptions;
   readonly toolbar?: readonly string[] | false;
+  readonly ruler?: { readonly visible?: boolean; readonly unit?: "cm" | "in" | "pt" };
   readonly contextMenu?: false | EditorContextMenuOptions;
   readonly fonts?: readonly string[];
   readonly previewFontFamily?: (family: string) => string;
@@ -139,6 +166,7 @@ export interface WordEditor {
   readonly reviewDisplay: "accepted" | "markup" | "original";
   readonly reviewFilter: import("@onodocs/sdk").ReviewFilter;
   setReviewDisplay(display: "accepted" | "markup" | "original", comments?: boolean, filter?: import("@onodocs/sdk").ReviewFilter): Promise<void>;
+  readonly selectedImageId: string | undefined;
   readonly cellSelection: EditorCellSelection | undefined;
   selectCells(selection: EditorCellSelection, scroll?: boolean): void;
   readonly view: DocumentView | undefined;
@@ -225,6 +253,7 @@ export function createEditor(options: EditorOptions): WordEditor {
   style.textContent = `
 :host{display:block;position:relative;color:var(--onodocs-color,#29313d);background:var(--onodocs-background,#eceef1);font:13px "Segoe UI",Arial,sans-serif}*{box-sizing:border-box}
 [hidden]{display:none!important}
+:host(:not([data-continuous])) main section[data-page-index]::after{content:"";position:absolute;inset:0;pointer-events:none;outline:var(--onodocs-page-outline,none);outline-offset:-1px}
 :host([data-continuous]) main{max-width:none}:host([data-continuous]) main section{box-shadow:none}
 .navigation-pane{background:white;border-right:1px solid #d7dce2;min-width:0;position:sticky;top:var(--editor-toolbar-height,0px);align-self:start;max-height:calc(100dvh - var(--editor-toolbar-height,0px));overflow:auto}
 .navigation-pane header{display:flex;justify-content:space-between;align-items:center}
@@ -265,7 +294,17 @@ export function createEditor(options: EditorOptions): WordEditor {
 :host([data-navigation-pane]){display:grid;grid-template-columns:280px minmax(0,1fr)}:host([data-navigation-pane]) nav,:host([data-navigation-pane]) footer{grid-column:1/-1}:host([data-navigation-pane]) main{grid-column:2;grid-row:2;width:calc(100% - 40px)}:host([data-navigation-pane]) .navigation-pane{grid-column:1;grid-row:2}:host([data-compact][data-navigation-pane]){display:block}:host([data-compact]) .navigation-pane{position:fixed;left:0;top:0;bottom:0;height:100dvh;max-height:100dvh;overscroll-behavior:contain;width:min(290px,100vw);z-index:7}
 
 :host([data-focus]){position:fixed!important;inset:0;z-index:2147483000;overflow:auto;overscroll-behavior:contain;height:100dvh;max-width:none!important;border-radius:0!important}:host([data-focus])>nav{display:none}:host([data-focus])>main,:host([data-focus][data-compact])>main{margin-top:56px}.exit-focus{position:fixed;right:18px;top:12px;z-index:10;background:var(--onodocs-toolbar-background,#fff);border:1px solid #b8c1cb;box-shadow:0 2px 8px #0002;height:34px;padding:4px 12px}:host([data-dark]){--onodocs-background:#20242a;--onodocs-toolbar-background:#2d333b;--onodocs-color:#edf0f4;--onodocs-accent:#ffb2a5;color-scheme:dark}:host([data-dark]) nav,:host([data-dark]) footer{background:#2d333b;color:#edf0f4}:host([data-dark]) button,:host([data-dark]) select,:host([data-dark]) input{color:inherit}:host([data-dark]) select,:host([data-dark]) input:not([type=color]){background:#343c46;border-color:#687480}:host([data-dark]) button:hover,:host([data-dark]) button[aria-pressed=true]{background:#465262}:host([data-dark]) .group-caption,:host([data-dark][data-compact]) .group-caption,:host([data-dark]) .tool-field>span{color:#c2cbd6}:host([data-dark]) dialog,:host([data-dark]) aside,:host([data-dark]) [popover]{color:#29313d;color-scheme:light}:host([data-dark]) dialog input:not([type=color]),:host([data-dark]) dialog select,:host([data-dark]) aside input:not([type=color]),:host([data-dark]) aside select{background:white;color:#29313d}:host([data-dark]) dialog button:hover,:host([data-dark]) aside button:hover{background:#e9edf2}:host([data-dark]) dialog button[type=submit]{background:#b43829;color:white}
-.selection-object{display:flex;align-items:center;gap:6px}.selection-object>input{width:18px;height:18px;flex:0 0 18px}.selection-object>button{flex:1;min-width:0}.selection-object:has(input:checked){background:#e8f1fb;border-radius:4px}.ruler-markers{position:absolute;top:0;height:100%;cursor:crosshair}.ruler-marker{position:absolute!important;transform:translateX(-50%);padding:0!important;width:12px!important;min-width:0!important;height:10px!important;min-height:0!important;border:1px solid #4c657b!important;border-radius:0!important;background:#e2edf6!important;touch-action:none;cursor:ew-resize;z-index:2}.ruler-marker[data-marker=first]{top:0;clip-path:polygon(0 0,100% 0,50% 100%)}.ruler-marker[data-marker=hanging],.ruler-marker[data-marker=trailing]{bottom:5px;clip-path:polygon(50% 0,100% 100%,0 100%)}.ruler-marker[data-marker=leading]{bottom:0;height:5px!important}.ruler-marker[data-marker^=tab-]{bottom:5px;width:14px!important;height:14px!important;background:transparent!important;border:0!important}.ruler-marker[data-marker^=margin-]{top:7px;height:12px!important;width:5px!important;background:#8898a6!important;z-index:1}.ruler-marker svg{width:14px;height:14px}.ruler-marker:focus-visible{outline:2px solid #b43829!important;outline-offset:3px}.page-ruler{position:relative;height:28px;width:100%;overflow:hidden;border-top:1px solid #dce1e6;background:var(--onodocs-background,#eceef1);color:var(--onodocs-color,#29313d);flex:0 0 100%}.page-ruler>select{position:absolute;right:0;top:0;height:26px;width:66px;font-size:11px;z-index:1}.ruler-scale{position:absolute;top:0;height:26px;background:var(--onodocs-toolbar-background,#fff);border-bottom:1px solid #aeb9c4}.ruler-tick{position:absolute;bottom:0;height:5px;border-left:1px solid #9ba7b3}.ruler-tick.major{height:10px}.ruler-tick>span{position:absolute;bottom:8px;left:2px;font-size:10px;line-height:12px}.ruler-description{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}:host([data-compact]) .page-ruler{height:44px}:host([data-compact]) .page-ruler .ruler-scale{top:16px}:host([data-compact]) .page-ruler select{min-height:44px;height:44px;padding:0 6px;font-size:14px}
+.selection-object{display:flex;align-items:center;gap:6px}.selection-object>input{width:18px;height:18px;flex:0 0 18px}.selection-object>button{flex:1;min-width:0}.selection-object:has(input:checked){background:#e8f1fb;border-radius:4px}.ruler-markers{position:absolute;top:0;height:100%;cursor:crosshair}
+:host .ruler-markers button.ruler-marker{position:absolute;transform:translateX(-50%);padding:0;width:12px;min-width:0;height:10px;min-height:0;border:1px solid #4c657b;border-radius:0;background:#e2edf6;touch-action:none;cursor:ew-resize;z-index:2;
+  &[data-marker=first]{top:0;clip-path:polygon(0 0,100% 0,50% 100%)}
+  &[data-marker=hanging],&[data-marker=trailing]{bottom:5px;clip-path:polygon(50% 0,100% 100%,0 100%)}
+  &[data-marker=leading]{bottom:0;height:5px}
+  &[data-marker^=tab-]{bottom:5px;width:14px;height:14px;background:transparent;border:0}
+  &[data-marker^=margin-]{top:7px;height:12px;width:5px;background:#8898a6;z-index:1}
+  & svg{width:14px;height:14px}
+  &:focus-visible{outline:2px solid #b43829;outline-offset:3px}
+}
+.page-ruler{position:relative;height:28px;width:100%;overflow:hidden;border-top:1px solid #dce1e6;background:var(--onodocs-background,#eceef1);color:var(--onodocs-color,#29313d);flex:0 0 100%}.page-ruler>select{position:absolute;right:0;top:0;height:26px;width:66px;font-size:11px;z-index:1}.ruler-scale{position:absolute;top:0;height:26px;background:var(--onodocs-toolbar-background,#fff);border-bottom:1px solid #aeb9c4}.ruler-tick{position:absolute;bottom:0;height:5px;border-left:1px solid #9ba7b3}.ruler-tick.major{height:10px}.ruler-tick>span{position:absolute;bottom:8px;left:2px;font-size:10px;line-height:12px}.ruler-description{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}:host([data-compact]) .page-ruler{height:44px}:host([data-compact]) .page-ruler .ruler-scale{top:16px}:host([data-compact]) .page-ruler select{min-height:44px;height:44px;padding:0 6px;font-size:14px}
 :host([data-horizontal])>main{max-width:none;width:calc(100% - 40px);overflow:auto;max-height:calc(100dvh - var(--editor-toolbar-height,0px) - 56px);overscroll-behavior:contain;min-width:0}:host([data-horizontal]) main *{scroll-margin-top:0px}:host([data-horizontal][data-compact])>main{width:calc(100% - 8px)}
 main *{scroll-margin-top:var(--editor-scroll-clearance,0px)}
 :host([data-mode=form]){display:grid;grid-template-columns:minmax(0,1fr) 310px}:host([data-mode=form]) nav,:host([data-mode=form]) footer{grid-column:1/-1}:host([data-mode=form]) main{grid-column:1;grid-row:2;width:calc(100% - 40px)}:host([data-mode=form]) .form-panel{grid-column:2;grid-row:2;align-self:start;margin:28px 16px 28px 0}.form-panel{background:white;border:1px solid #dce1e6;padding:20px;margin:20px auto;max-width:860px}.form-panel label{display:grid;gap:5px;margin:12px 0}.form-panel input,.form-panel select,.form-panel textarea{position:static;opacity:1;width:100%;height:auto;min-height:34px;padding:8px;border:1px solid #a9b5bd}.form-panel textarea{min-height:80px;font:inherit}.form-panel input[type=number]{width:100%}.form-panel select{max-width:none}.form-panel input[type=checkbox]{width:20px}.form-panel small[role=alert]{color:#a32828}.form-panel button{background:#176d60;color:white}
@@ -399,7 +438,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
   splitHandle.className = "split-handle"; splitHandle.tabIndex = 0; splitHandle.setAttribute("role", "separator"); splitHandle.setAttribute("aria-label", "Resize split panes"); splitHandle.setAttribute("aria-orientation", "horizontal"); splitHandle.setAttribute("aria-valuemin", "20"); splitHandle.setAttribute("aria-valuemax", "80"); splitHandle.setAttribute("aria-valuenow", "50");
   splitClose.type = "button"; splitClose.textContent = "Remove split"; splitHandle.append("Second view", splitClose); splitPane.append(splitHandle, splitPages);
   root.append(style, toolbar, preview, splitPane, input, status, sidebar); options.container.append(host);
-  function updateScrollClearance(): void { host.style.setProperty("--editor-toolbar-height", `${toolbar.getBoundingClientRect().height}px`); if (zoom === "fit-page") updateZoom(); preview.style.setProperty("--editor-scroll-clearance", `${/auto|scroll/.test(getComputedStyle(preview).overflowY) ? 0 : toolbar.getBoundingClientRect().height}px`); }
+  function updateScrollClearance(): void { ruler?.update(); host.style.setProperty("--editor-toolbar-height", `${toolbar.getBoundingClientRect().height}px`); if (zoom === "fit-page") updateZoom(); preview.style.setProperty("--editor-scroll-clearance", `${/auto|scroll/.test(getComputedStyle(preview).overflowY) ? 0 : toolbar.getBoundingClientRect().height}px`); }
   const toolbarSize = new ResizeObserver(updateScrollClearance);
   toolbarSize.observe(toolbar); toolbarSize.observe(preview);
   const lifetime = new AbortController(), undo: Snapshot[] = [], redo: Snapshot[] = [], controls = new Map<string, HTMLButtonElement | HTMLInputElement | HTMLSelectElement>();
@@ -500,7 +539,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
   let layoutMode: "print" | "web" | "draft" = "print";
   let reflowTimer: ReturnType<typeof setTimeout> | undefined;
   let pageMovement: "vertical" | "horizontal" = "vertical", pagesAcross = 1;
-  let ruler: ReturnType<typeof createRuler> | undefined, showRuler = false;
+  let ruler: ReturnType<typeof createRuler> | undefined, showRuler = options.ruler?.visible ?? false;
   let navigating = false;
   let focusView = false, darkWorkspace = false, previousReadingMode: EditorMode = mode, focusScroll = { left: 0, top: 0 };
   let changeNotifications: Promise<void>[] = [];
@@ -534,7 +573,12 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
   const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
   const wordSegmenter = new Intl.Segmenter(undefined, { granularity: "word" });
   const collapsed = (s: DocumentSelection) => s.start.paragraphId === s.end.paragraphId && s.start.offset === s.end.offset;
-  const report = (text: string, error = false) => { if (message.textContent !== text) message.textContent = text; status.dataset.error = String(error); };
+  let quietStatus: "routine" | "selection" | undefined = "routine";
+  function updateStatus() { status.part.toggle("status-quiet", !!toolbarHost && progress.hidden && !!quietStatus); }
+  function report(text: string, error = false, quiet?: typeof quietStatus) {
+    if (message.textContent !== text) message.textContent = text;
+    status.dataset.error = String(error); quietStatus = quiet; updateStatus();
+  }
   function updateOpening() {
     if (!opening || progress.hidden || !doc || doc.disposed) return;
     const count = doc.pageSequence.length, page = (activeView()?.visiblePages[0] ?? 0) + 1;
@@ -646,7 +690,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     if (input.value !== inputText) input.value = inputText;
     input.setSelectionRange(inputStart, inputEnd);
   }
-  function focus(scroll = true): void { const view = activeView(); if (view && input.parentElement !== view.element) view.element.append(input); displaySelection(scroll && !mobileToolsOpen); syncInput(); if (mode === "edit" && !mobileToolsOpen) input.focus({ preventScroll: true }); }
+  function focus(scroll = true, restoreFocus = true): void { const view = activeView(); if (view && input.parentElement !== view.element) view.element.append(input); displaySelection(scroll && !mobileToolsOpen); syncInput(); if (restoreFocus && mode === "edit" && !mobileToolsOpen) input.focus({ preventScroll: true }); }
   function selectInput(): void {
     if (pending || composing || !selection || !inputParagraphs.length || input.value !== inputText || input.selectionStart === inputStart && input.selectionEnd === inputEnd) return;
     const position = (offset: number) => { const p = inputParagraphs.find(p => offset <= p.start + p.length) ?? inputParagraphs.at(-1)!; return { paragraphId: p.id, offset: Math.min(p.length, Math.max(0, offset - p.start)) }; };
@@ -668,6 +712,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       if (host.hasAttribute("data-review-open")) void event(async () => reviewPanel?.refresh());
     });
   }
+  let activeDialog: { signal: AbortSignal; current(): boolean; cancel(): void } | undefined;
   const toolListeners = new Set<() => void>();
   let toolbarHost: HTMLElement | null = null;
   function toolbarKey(event: KeyboardEvent): void {
@@ -678,6 +723,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
   function setToolbarHost(element: HTMLElement | null): void {
     toolbarHost?.removeEventListener("keydown", toolbarKey);
     toolbarHost = element;
+    updateStatus();
     toolbarHost?.addEventListener("keydown", toolbarKey);
     const focused = toolbar.contains(root.activeElement);
     ribbonHeader.hidden = !!element;
@@ -686,12 +732,13 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     if (focused && mode === "edit") focus(false);
   }
   function updateRuler(): void {
-    const visible = showRuler && layoutMode === "print";
+    const visible = showRuler && layoutMode === "print" && !!doc;
     toolbar.hidden = !toolbar.children.length || !!toolbarHost && !visible;
     ruler?.setVisible(visible);
     controls.get("view:ruler")?.setAttribute("aria-pressed", String(showRuler));
   }
   function updateToolbar(): void {
+    if (activeDialog && !activeDialog.current()) activeDialog.cancel();
     refreshTools();
     for (const listener of toolListeners) listener();
   }
@@ -755,7 +802,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
         control.disabled = !entry || mode === "view" || mode !== "edit" && entry.mode !== mode;
       }
       if (["pageBreak", "blankPage", "breaks"].includes(name)) control.disabled ||= !!inTable || paragraph?.kind !== "paragraph" || paragraph.story !== "body";
-      if (name === "dictate") control.disabled ||= !selection || !!selectedCells || !!selectedImage || !!selectedDrawing;
+      if (name === "dictate" || name === "link") control.disabled ||= !textTarget();
       if (["writing:rewrite", "writing:synonyms"].includes(name)) control.disabled ||= !selection || collapsed(selection) || !!selectedCells || !!selectedImage || !!selectedDrawing;
       if (name === "sort") control.disabled ||= !!selectedCells || !selection || selection.start.paragraphId === selection.end.paragraphId;
       if (name === "formatPainter") control.disabled ||= !!selectedImage || !!selectedCells;
@@ -1063,7 +1110,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     if (!selectedCells || !paragraphs || command.selection) return command;
     return { kind: "batch", commands: cellParagraphs().map(paragraph => ({ ...command, selection: paragraph.selection })) };
   }
-  async function apply(command: EditorCommand | undefined, update?: (actions: Awaited<ReturnType<typeof transaction>>) => void | Promise<void>, scroll = true, joins = false): Promise<import("@onodocs/sdk").DocumentEditResult | import("@onodocs/sdk").DocumentReviewResult | undefined> {
+  async function apply(command: EditorCommand | undefined, update?: (actions: Awaited<ReturnType<typeof transaction>>) => void | Promise<void>, scroll = true, joins = false, dialog?: { check(): void; signal: AbortSignal | undefined }): Promise<import("@onodocs/sdk").DocumentEditResult | import("@onodocs/sdk").DocumentReviewResult | undefined> {
     let change: import("@onodocs/sdk").DocumentEditResult | import("@onodocs/sdk").DocumentReviewResult | undefined;
     editable(); const previous = await snapshot(); command = forCells(command);
     const edit = command && ("before" in command || "after" in command || "targetId" in command && command.kind !== "field" ||
@@ -1071,8 +1118,9 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       command.kind === "shapeProperties" || command.kind === "chartProperties" || command.kind === "groupProperties"
       ? command : { ...command, selection: requireSelection() }) as DocumentEdit | undefined;
     const actions = await transaction(); let extended = false;
+    const review = command && (options.review || dialog?.signal) ? await requireDocument().readReview() : undefined;
+    dialog?.check();
     async function applyCommand(command: EditorCommand) {
-      const review = options.review ? await requireDocument().readReview() : undefined;
       if (review?.tracking && command.kind !== "replace" && command.kind !== "format") throw new Error("Stop tracking before changing document structure.");
       if (review?.tracking && command.kind === "format") {
         change = await actions.review({ kind: "trackedFormat", selection: requireSelection(), formatting: command.formatting, identity: options.review!.identity() });
@@ -1117,8 +1165,9 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     try {
       if (command) await applyCommand(command);
       await update?.({ ...actions, edit: (next: DocumentEdit) => { extended = true; return actions.edit(next); } });
+      dialog?.signal?.throwIfAborted();
     } catch (error) {
-      await restoreSnapshot(previous, scroll);
+      await restoreSnapshot(previous, scroll, !dialog?.signal);
       throw error;
     }
     const typingText = options.document?.interactive && command?.kind === "replace";
@@ -1126,7 +1175,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     outlineSelection(command?.kind === "replace");
     actions.commit(previous, joins);
     if (!options.document?.interactive) await activeView()?.whenRendered({ visibleOnly: true });
-    focus(scroll); report("Document changed.");
+    focus(scroll, !dialog?.signal); report("Document changed.", false, "routine");
     changed({ ...(options.onTransaction && { operations: actions.operations }), ...(edit && !extended && { edit }) });
     if (!typingText) await reviewPanel?.refresh();
     return change;
@@ -1160,6 +1209,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     outlineSelection();
   }
   function outlineSelection(typingText = false): void {
+    if (quietStatus === "selection" && !selectedImage && !selectedDrawing && !selectedCells) report("", false, "routine");
     cancelResizeHandles();
     resizePages = undefined;
     for (const outline of objectOutlines.splice(0)) outline.dispose();
@@ -1390,6 +1440,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     return !!next;
   }
   function selectHit(hit: ReturnType<DocumentView["hitTest"]>, target: ReturnType<BrowserDocument["content"]["get"]>, scroll = true): boolean {
+    const hadImage = selectedImage !== undefined;
     selectedDrawing = undefined; selectedImage = undefined; selectedCells = undefined;
     if (target?.kind === "image" || target?.kind === "drawing" || target?.kind === "cell") {
       const paragraph = target.kind === "image" || target.kind === "drawing" ? doc!.content.within(target).closest("paragraph").first() : doc!.content.within(target).paragraphs().first();
@@ -1397,10 +1448,11 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
         const caret = hit?.caret ? { paragraphId: hit.caret.paragraphId, offset: hit.caret.offset } : { paragraphId: paragraph.id, offset: 0 };
         selection = { start: caret, end: caret };
         focus(scroll); selectedImage = target.kind === "image" ? target.id : undefined; selectedDrawing = target.kind === "drawing" ? target.id : undefined; if (target.kind === "drawing" && (target.chart || target.shape || target.group)) activeRibbon = target.chart ? "Chart Design" : "Shape Format"; outlineSelection(); updateToolbar();
-        report(target.kind === "drawing" && target.chart ? "Chart selected. Drag a resize handle or use Chart Design." : target.kind === "drawing" ? "Shape selected. Drag a resize handle or use Shape Format." : target.kind === "image" ? "Picture selected. Drag a resize handle or use Picture Format." : "Table selected. Use Table tools to change rows and columns.");
+        report(target.kind === "drawing" && target.chart ? "Chart selected. Drag a resize handle or use Chart Design." : target.kind === "drawing" ? "Shape selected. Drag a resize handle or use Shape Format." : target.kind === "image" ? "Picture selected. Drag a resize handle or use Picture Format." : "Table selected. Use Table tools to change rows and columns.", false, "selection");
         return true;
       }
     } else outlineSelection();
+    if (hadImage) updateToolbar();
     return false;
   }
   let pointerMenu = false;
@@ -1447,10 +1499,11 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     const cell = target && content.within(target).closest("cell").first(), link = target?.kind === "run" ? target.link : target?.kind === "image" ? target.hyperlinks?.click : undefined;
     const selectedText = selectedCells || !selection || collapsed(selection) ? "" : selectedLines(doc!, selection).join("\n");
     const copyable = !!(selectedImage || selectedDrawing || selectedCells || selection && !collapsed(selection));
+    const pictureTarget = picture && (target?.kind !== "image" || target.id === picture.id) ? dialogTarget() : undefined;
     const commands = (...names: string[]) => names.map((id): EditorMenuItem => {
       const control = controls.get(id)!, unavailable = () => id === "copy" && mode !== "edit" ? !copyable : control.disabled;
       return { id, label: control.getAttribute("aria-label") ?? control.textContent ?? id, icon: id, disabled: unavailable(), async run() {
-        if (disposed || unavailable()) throw new Error("This tool is not available.");
+        if (disposed || unavailable() || (id === "imageTools" || id === "picture:wrap") && !pictureTarget?.()) throw new Error("This tool is not available.");
         await toolActions.get(id)!("");
       } };
     });
@@ -1523,7 +1576,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
   for (const surface of [preview, splitPages]) surface.addEventListener("pointermove", dragCells, { capture: true });
   window.addEventListener("pointermove", dragObject, { signal: lifetime.signal });
   for (const type of ["pointerup", "pointercancel"] as const) window.addEventListener(type, () => { cellDrag = undefined; endObjectDrag(type === "pointerup"); }, { capture: true, signal: lifetime.signal });
-  async function restoreSnapshot(entry: Snapshot, scroll = true): Promise<void> {
+  async function restoreSnapshot(entry: Snapshot, scroll = true, restoreFocus = true): Promise<void> {
     await entry.state.restore();
     if (doc !== entry.document) {
       await entry.document.setLayoutView(layoutPolicy());
@@ -1531,7 +1584,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       await present(entry.document);
     } else { formPanel?.refresh(); await reviewPanel?.refresh(); }
     selection = reviewSelection(entry.content, entry.document.snapshot(), entry.selection);
-    formatting = entry.formatting; entry.restoreState?.(); focus(scroll); selectedCells = entry.cells; cellAnchor = undefined; selectedDrawing = entry.drawingId; selectedImage = entry.imageId; outlineSelection();
+    formatting = entry.formatting; entry.restoreState?.(); focus(scroll, restoreFocus); selectedCells = entry.cells; cellAnchor = undefined; selectedDrawing = entry.drawingId; selectedImage = entry.imageId; outlineSelection();
   }
   async function history(direction: "undo" | "redo", signal?: AbortSignal, scroll = true): Promise<void> {
     if (journal) {
@@ -1809,6 +1862,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
   input.addEventListener("keydown", e => {
     if (e.isComposing || mode !== "edit") return;
     const command = e.ctrlKey || e.metaKey, key = e.key.toLowerCase();
+    if (key === "k" && (composing || e.defaultPrevented)) return;
     if (pending && !navigating && (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(e.key) || command && key === "a")) {
       e.preventDefault(); e.stopImmediatePropagation();
       const next = new KeyboardEvent("keydown", { key: e.key, code: e.code, ctrlKey: e.ctrlKey, metaKey: e.metaKey, shiftKey: e.shiftKey, altKey: e.altKey, bubbles: true, cancelable: true });
@@ -2008,6 +2062,58 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
   });
   function select(name: string, label: string, choices: readonly Readonly<{ value: string; label: string }>[], action: (value: string) => Promise<unknown>): void { const control = document.createElement("select"); control.setAttribute("aria-label", label); for (const choice of choices) control.add(new Option(choice.label, choice.value)); control.addEventListener("change", () => event(() => action(control.value))); controls.set(name, control); toolActions.set(name, action); }
   function field(name: string, label: string, type: string, value: string, action: (value: string) => Promise<unknown>): void { const control = document.createElement("input"); control.type = type; control.value = value; control.setAttribute("aria-label", label); if (type === "number") { control.min = "0.5"; control.step = "0.5"; } control.addEventListener("change", () => event(() => action(control.value))); controls.set(name, control); toolActions.set(name, action); }
+  function dialogTarget() {
+    const owner = requireDocument(), content = owner.snapshot(), range = selection, cells = selectedCells, image = selectedImage, drawing = selectedDrawing;
+    return () => !disposed && doc === owner && !owner.disposed && owner.snapshot() === content && mode === "edit" &&
+      selection === range && selectedCells === cells && selectedImage === image && selectedDrawing === drawing;
+  }
+  function showDialog<Value>(
+    request: (actions: DialogActions<Value>) => EditorUIRequest,
+    command: (value: Value, delegated: boolean) => EditorCommand | undefined,
+    native: (submit: DialogActions<Value>["apply"]) => Promise<void>,
+    afterEdit?: () => void,
+  ): Promise<void> {
+    const current = dialogTarget();
+    async function submit(value: Value, signal?: AbortSignal): Promise<void> {
+      function check() {
+        signal?.throwIfAborted();
+        if (!current() || composing) throw new Error("The document or selection changed. Reopen the dialog.");
+      }
+      check();
+      const edit = command(value, !!signal);
+      if (!edit) return;
+      await enqueue(async () => {
+        check();
+        if (signal && activeDialog?.signal === signal) activeDialog = undefined;
+        await apply(edit, afterEdit, !signal, false, { check, signal });
+      }, true, signal);
+    }
+    const onRequest = options.ui?.onRequest;
+    if (onRequest) {
+      const controller = new AbortController(), signal = AbortSignal.any([controller.signal, lifetime.signal]);
+      let accepted = false, submitted = false;
+      const dialog = { signal, current, cancel() {
+        if (activeDialog === dialog) activeDialog = undefined;
+        controller.abort();
+      } };
+      const offer = request({ signal, cancel: dialog.cancel, async apply(value) {
+        signal.throwIfAborted();
+        if (!accepted || submitted) throw new Error("This dialog is not available.");
+        submitted = true;
+        try { await submit(value, signal); }
+        finally { if (activeDialog === dialog) activeDialog = undefined; }
+      } });
+      setMobileTools(false);
+      try { accepted = onRequest(offer) === true; }
+      finally { if (!accepted || !current()) dialog.cancel(); }
+      if (accepted) {
+        if (!signal.aborted) { activeDialog?.cancel(); activeDialog = dialog; }
+        return Promise.resolve();
+      }
+    }
+    activeDialog?.cancel();
+    return native(value => submit(value));
+  }
   function dialogCloseButton(close: () => void): HTMLButtonElement {
     const button = document.createElement("button");
     button.type = "button"; button.className = "dialog-close"; button.setAttribute("aria-label", "Close");
@@ -2695,11 +2801,13 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     const { table, row, range } = selectedTable();
     return result.execute({ kind: "table", tableId: table.id, action: "split", index: range?.rowIndex ?? table.rows.indexOf(row) });
   });
-  function tableColumnWidths(table: import("@onodocs/sdk").DocumentTable): number[] {
+  function tableColumnWidths(table: DocumentTable, requireBounds = false): number[] {
     const document = requireDocument(), properties = table.properties.authored, authored = properties.columnWidths;
-    if (properties.layout === "fixed" && authored?.length && properties.width && properties.width !== "auto" && "points" in properties.width && Math.abs(authored.reduce((sum, width) => sum + width, 0) - properties.width.points) < 0.025) return [...authored];
+    if (properties.layout === "fixed" && authored?.length && properties.width && properties.width !== "auto" && "points" in properties.width && Math.abs(authored.reduce((sum, width) => sum + width, 0) - properties.width.points) < 0.025 &&
+      (!requireBounds || table.rows.every(row => row.cells.every(cell => cell.columnIndex + cell.columnSpan <= authored.length)))) return [...authored];
     const count = table.rows.reduce((maximum, row) => row.cells.reduce((maximum, cell) => Math.max(maximum, cell.columnIndex + cell.columnSpan), maximum), authored?.length ?? 0);
     const fragments = document.geometry.fragments(table), bounds = fragments[0]?.bounds;
+    if (requireBounds && !bounds) throw new Error("The table is not displayed. Reopen Column width when it is visible.");
     const pages = new Map<number, typeof fragments[number][]>();
     for (const fragment of fragments) { const page = pages.get(fragment.pageIndex); if (page) page.push(fragment); else pages.set(fragment.pageIndex, [fragment]); }
     const boundaries = new Map<number, number>([[0, 0], [count, bounds?.width ?? (authored?.reduce((sum, width) => sum + width, 0) ?? count * 72) * 20]]);
@@ -2719,18 +2827,26 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     }
     return widths;
   }
-  button("table:columnWidth", "Column width", () => {
-    const { table, cell } = selectedTable(), widths = tableColumnWidths(table);
-    return form("Column width", [
-      { name: "column", label: "Column", type: "number", min: "1", step: "1", value: String(cell.columnIndex + 1) },
-      { name: "width", label: "Width (points)", type: "number", min: "0.05", value: String(widths[cell.columnIndex]) }
-    ], values => {
-      const index = Number(values.column) - 1, width = Number(values.width);
-      if (!Number.isInteger(index) || index < 0 || index >= widths.length) throw new RangeError("Choose a column between 1 and " + widths.length + ".");
+  button("table:columnWidth", "Column width", async () => {
+    const current = dialogTarget(), { document, table, cell, range } = selectedTable();
+    if (!document.displayCurrent) await document.whenDisplayed();
+    while (pending) await queue;
+    if (!current() || !document.displayCurrent) throw new Error("The table changed. Reopen Column width.");
+    const widths = tableColumnWidths(table, true), columnIndex = cell.columnIndex;
+    if (widths[columnIndex] === undefined || widths.some(width => !Number.isFinite(width) || width < 0.05)) throw new Error("Column widths are unavailable.");
+    const initial = { columnIndex, width: widths[columnIndex] };
+    return showDialog<ColumnValues>(actions => ({
+      ...actions, kind: "table:columnWidth", tableId: table.id, cellId: cell.id, ...(range && { cells: { tableId: table.id, ...range } }),
+      widths: [...widths], initial: { ...initial },
+    }), ({ columnIndex, width }) => {
+      if (!Number.isInteger(columnIndex) || columnIndex < 0 || columnIndex >= widths.length) throw new RangeError("Choose a column between 1 and " + widths.length + ".");
       if (!Number.isFinite(width) || width < 0.05) throw new RangeError("Enter a positive column width in points.");
-      const next = [...widths]; next[index] = width;
-      return result.execute({ kind: "properties", targetId: table.id, table: { columnWidths: next, layout: "fixed", width: { points: next.reduce((sum, width) => sum + width, 0) } } });
-    });
+      const next = [...widths]; next[columnIndex] = width;
+      return { kind: "properties", targetId: table.id, table: { columnWidths: next, layout: "fixed", width: { points: next.reduce((sum, width) => sum + width, 0) } } };
+    }, submit => form("Column width", [
+      { name: "column", label: "Column", type: "number", min: "1", step: "1", value: String(columnIndex + 1) },
+      { name: "width", label: "Width (points)", type: "number", min: "0.05", value: String(initial.width) }
+    ], values => submit({ columnIndex: Number(values.column) - 1, width: Number(values.width) })));
   });
   button("table:cellSize", "Cell size settings", () => {
     const { table, cell, row, rows, range } = selectedTable(), widths = tableColumnWidths(table), height = row.properties.authored.height;
@@ -2929,17 +3045,44 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     });
     button(`${prefix}:wrap`, "Wrap Text", async () => {
       const image = selectedVisual(); if (!image) return;
-      return form("Wrap Text", [
-        { name: "wrap", label: "Wrapping style", value: image.layout.wrap ?? "inline", choices: [{ value: "inline", label: "In line with text" }, { value: "square", label: "Square" }, { value: "tight", label: "Tight" }, { value: "through", label: "Through" }, { value: "topAndBottom", label: "Top and bottom" }, { value: "behindText", label: "Behind text" }, { value: "inFrontOfText", label: "In front of text" }] },
-        { name: "side", label: "Wrap text on", value: image.layout.wrapSide ?? "bothSides", choices: [{ value: "bothSides", label: "Both sides" }, { value: "left", label: "Left only" }, { value: "right", label: "Right only" }, { value: "largest", label: "Largest side only" }] },
-        ...(["top", "bottom", "left", "right"] as const).map(edge => ({ name: edge, label: `${edge[0]!.toUpperCase() + edge.slice(1)} distance (pt)`, type: "number", min: "0", value: String(image.layout.distances?.[edge] ?? 0) }))
-      ], values => {
-        const fragment = requireDocument().geometry.fragments(image.element)[0];
-        return result.execute({ ...image.target, layout: { wrap: values.wrap, ...(image.placement === "inline" && values.wrap !== "inline" ? { horizontal: { relativeTo: "page", offset: (fragment?.rectangle.x ?? 0) / 20 }, vertical: { relativeTo: "page", offset: (fragment?.rectangle.y ?? 0) / 20 } } : {}), ...(["square", "tight", "through"].includes(values.wrap!) ? { wrapSide: values.side } : {}), distances: Object.fromEntries(["top", "bottom", "left", "right"].map(edge => [edge, Number(values[edge] ?? image.layout.distances?.[edge as "top" | "bottom" | "left" | "right"] ?? 0)])) } } as EditorCommand);
-      }, undefined, form => {
+      const owner = requireDocument();
+      const styles = [{ value: "inline", label: "In line with text" }, { value: "square", label: "Square" }, { value: "tight", label: "Tight" }, { value: "through", label: "Through" }, { value: "topAndBottom", label: "Top and bottom" }, { value: "behindText", label: "Behind text" }, { value: "inFrontOfText", label: "In front of text" }];
+      const sides = [{ value: "bothSides", label: "Both sides" }, { value: "left", label: "Left only" }, { value: "right", label: "Right only" }, { value: "largest", label: "Largest side only" }];
+      const edges = ["top", "bottom", "left", "right"] as const;
+      const usesSide = (wrap: string) => ["square", "tight", "through"].includes(wrap);
+      const initial: WrapValues = {
+        wrap: image.layout.wrap ?? "inline", side: image.layout.wrapSide ?? "bothSides",
+        distances: { top: 0, bottom: 0, left: 0, right: 0, ...image.layout.distances },
+      };
+      const command = ({ wrap, side, distances: { top, bottom, left, right } }: WrapValues, delegated = false): EditorCommand => {
+        if (!styles.some(item => item.value === wrap) || !sides.some(item => item.value === side)) throw new RangeError("Choose a wrapping style and side.");
+        if ([top, bottom, left, right].some(value => !Number.isFinite(value) || value < 0)) throw new RangeError("Enter nonnegative wrap distances in points.");
+        const layout = { wrap, ...(usesSide(wrap) && { wrapSide: side }), distances: { top, bottom, left, right } };
+        if (image.placement !== "inline" || wrap === "inline") return { ...image.target, layout };
+        const rectangle = owner.geometry.fragments(image.element)[0]?.rectangle;
+        if (delegated && (!owner.displayCurrent || !rectangle)) throw new Error("Display the picture before changing its wrapping.");
+        return { ...image.target, layout: { ...layout,
+          horizontal: { relativeTo: "page", offset: (rectangle?.x ?? 0) / 20 },
+          vertical: { relativeTo: "page", offset: (rectangle?.y ?? 0) / 20 },
+        } };
+      };
+      const native = (submit: (value: WrapValues) => Promise<unknown>) => form("Wrap Text", [
+        { name: "wrap", label: "Wrapping style", value: initial.wrap, choices: styles },
+        { name: "side", label: "Wrap text on", value: initial.side, choices: sides },
+        ...edges.map(edge => ({ name: edge, label: `${edge[0]!.toUpperCase() + edge.slice(1)} distance (pt)`, type: "number", min: "0", value: String(initial.distances[edge]) }))
+      ], values => submit({
+        wrap: values.wrap as WrapValues["wrap"], side: (values.side ?? initial.side) as WrapValues["side"],
+        distances: Object.fromEntries(edges.map(edge => [edge, Number(values[edge] ?? initial.distances[edge])])) as WrapValues["distances"],
+      }), undefined, form => {
         form.className = "wide-form"; const hint = document.createElement("small"); hint.style.gridColumn = "1/-1"; hint.textContent = "Tight and Through preserve an imported wrap contour; new contours follow the object rectangle."; form.querySelector("h2")!.after(hint);
-        const refresh = () => { const value = (form.elements.namedItem("wrap") as HTMLSelectElement).value; (form.elements.namedItem("side") as HTMLSelectElement).disabled = !["square", "tight", "through"].includes(value); for (const edge of ["top", "bottom", "left", "right"]) (form.elements.namedItem(edge) as HTMLInputElement).disabled = ["inline", "behindText", "inFrontOfText"].includes(value); }; form.addEventListener("change", refresh); refresh();
+        const refresh = () => { const value = (form.elements.namedItem("wrap") as HTMLSelectElement).value; (form.elements.namedItem("side") as HTMLSelectElement).disabled = !usesSide(value); for (const edge of edges) (form.elements.namedItem(edge) as HTMLInputElement).disabled = ["inline", "behindText", "inFrontOfText"].includes(value); }; form.addEventListener("change", refresh); refresh();
       });
+      if (image.element.kind !== "image") return native(value => result.execute(command(value)));
+      const current = dialogTarget();
+      if (image.placement === "inline" && !owner.displayCurrent) await owner.whenDisplayed();
+      while (pending) await queue;
+      if (!current()) throw new Error("The picture changed. Reopen Wrap Text.");
+      return showDialog<WrapValues>(actions => ({ ...actions, kind: "picture:wrap", imageId: image.id, initial: structuredClone(initial) }), command, native);
     });
   }
   for (const prefix of ["picture", "arrange", "shape"]) {
@@ -2997,35 +3140,54 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
   });
   button("picture:delete", "Delete picture", async () => { if (selectedImage) await result.execute({ kind: "imageProperties", imageId: selectedImage, remove: true }); });
   button("imageTools", "Image properties", async () => {
+    const current = dialogTarget();
+    while (pending) await queue;
+    if (!current()) throw new Error("The picture changed. Reopen Image properties.");
     const image = selectedImage && requireDocument().content.get(selectedImage); if (!image || image.kind !== "image") return;
-    await form("Image properties", [
+    const initial = { width: image.width, height: image.height, rotation: image.rotation, description: image.description ?? "" };
+    return showDialog<PictureValues | { readonly remove: true }>(actions => ({
+      ...actions, kind: "imageTools", imageId: image.id, initial: { ...initial }, lockAspectRatio: true,
+    }), value => {
+      if ("remove" in value) {
+        if (value.remove !== true) throw new TypeError("Choose picture properties or delete the picture.");
+        return { kind: "imageProperties", imageId: image.id, remove: true };
+      }
+      const { width, height, rotation, description } = value;
+      if (!Number.isFinite(width) || !Number.isFinite(height) || width < 0.05 || height < 0.05 || !Number.isFinite(rotation) || typeof description !== "string") throw new RangeError("Enter valid picture dimensions, rotation and alternative text.");
+      return { kind: "imageProperties", imageId: image.id, width, height, rotation, description };
+    }, submit => form("Image properties", [
       { name: "width", label: "Width (points)", type: "number", min: "0.05", value: String(image.width) },
       { name: "height", label: "Height (points)", type: "number", min: "0.05", value: String(image.height) },
       { name: "lock", label: "Lock aspect ratio", type: "checkbox", value: "true" },
       { name: "rotation", label: "Rotation (degrees)", type: "number", value: String(image.rotation) },
       { name: "description", label: "Alternative text", value: image.description ?? "" }
-    ], values => result.execute({ kind: "imageProperties", imageId: image.id, width: Number(values.width), height: Number(values.height), rotation: Number(values.rotation), description: values.description ?? "" }), () => result.execute({ kind: "imageProperties", imageId: image.id, remove: true }), form => {
+    ], values => submit({ width: Number(values.width), height: Number(values.height), rotation: Number(values.rotation), description: values.description ?? "" }), () => submit({ remove: true }), form => {
       const width = form.elements.namedItem("width") as HTMLInputElement, height = form.elements.namedItem("height") as HTMLInputElement, lock = form.elements.namedItem("lock") as HTMLInputElement;
       let ratio = image.width / image.height;
       lock.addEventListener("change", () => { if (lock.checked && width.valueAsNumber > 0 && height.valueAsNumber > 0) ratio = width.valueAsNumber / height.valueAsNumber; });
       width.addEventListener("input", () => { if (lock.checked && width.valueAsNumber > 0) height.value = String(Math.round(width.valueAsNumber / ratio * 100) / 100); });
       height.addEventListener("input", () => { if (lock.checked && height.valueAsNumber > 0) width.value = String(Math.round(height.valueAsNumber * ratio * 100) / 100); });
-    });
+    }));
   });
   button("bookmark", "Bookmark", async () => showBookmarks(root, panel, requireSelection(), mode === "edit", edit => result.execute(edit), range => result.select(range), focus));
-  const openLink = () => enqueue(() => {
-    const { content } = requireDocument(), selected = requireSelection(), { range, target } = selectedLink(content, selectedParagraphs(content, selected)[0], selected);
-    const bookmarks = content.bookmarks().all();
-    return form(collapsed(range) ? "Insert link" : "Link selected text", [{ name: "target", label: "URL or #bookmark (empty removes link)", value: target }, ...(bookmarks.length ? [{ name: "bookmark", label: "Or choose a bookmark", value: "", choices: [{ value: "", label: "Choose a bookmark" }, ...bookmarks.map(bookmark => ({ value: bookmark.name, label: bookmark.name }))] }] : [])], async values => {
-      const { content } = requireDocument(), selected = requireSelection(), edit = linkEdit(content, selectedParagraphs(content, selected), selected, values.target || null);
-      if (!edit) return;
-      await result.execute(edit);
-      if (collapsed(selected) && !collapsed(range)) { const point = { ...requireSelection().start, offset: selected.start.offset }; result.select({ start: point, end: point }); }
-    }, undefined, form => {
+  function textTarget() { return selection && !selectedImage && !selectedDrawing && !selectedCells; }
+  async function openLink() {
+    if (!textTarget()) return;
+    const owner = requireDocument();
+    while (pending) await queue;
+    if (disposed || doc !== owner || mode !== "edit" || composing || !textTarget()) return;
+    const content = owner.snapshot(), selected = requireSelection(), details = linkDetails(content, selectedParagraphs(content, selected), selected);
+    const { range, target, mixed, text } = details, bookmarks = content.bookmarks().map(bookmark => bookmark.name);
+    return showDialog<string | null>(actions => ({
+      ...actions, kind: "link", selection: structuredClone(selected), range: structuredClone(range), text, initial: target || null, mixed, bookmarks: [...bookmarks],
+    }), (value, delegated) => linkEdit(details, value, delegated), submit => form(collapsed(range) ? "Insert link" : "Link selected text", [
+      { name: "target", label: "URL or #bookmark (empty removes link)", value: target },
+      ...(bookmarks.length ? [{ name: "bookmark", label: "Or choose a bookmark", value: "", choices: [{ value: "", label: "Choose a bookmark" }, ...bookmarks.map(name => ({ value: name, label: name }))] }] : [])
+    ], values => submit(values.target || null), undefined, form => {
       const picker = form.elements.namedItem("bookmark") as HTMLSelectElement | null;
       picker?.addEventListener("change", () => { if (picker.value) (form.elements.namedItem("target") as HTMLInputElement).value = "#" + picker.value; });
-    });
-  });
+    }), () => { if (!collapsed(range)) selection = selected; });
+  }
   button("link", "Link", openLink);
   const chartGroupingField = { name: "grouping", label: "Chart grouping", value: "standard", choices: [{ value: "standard", label: "Clustered" }, { value: "stacked", label: "Stacked" }, { value: "percentStacked", label: "100% stacked" }] };
   for (const insert of [true, false]) button(insert ? "chart" : "chart:data", insert ? "Chart" : "Edit Data", () => {
@@ -3665,7 +3827,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       selectedImage = object.kind === "image" ? id : undefined; selectedDrawing = object.kind === "drawing" ? id : undefined;
       outlineSelection(); updateToolbar(); const fragments = document.geometry.fragments(object), fragment = fragments.find(fragment => fragment.pageIndex === pageIndex) ?? fragments[0]; if (fragment) { activeView()?.scrollTo(fragment.pageIndex); activeView()?.scrollTo(fragment); }
       if (mode === "edit") { if (object.kind === "image") selectRibbon("Picture Format"); else if (object.shape || object.group) selectRibbon("Shape Format"); }
-      report(object.kind === "image" ? mode === "edit" ? "Picture selected. Use Picture Format to edit it." : "Picture selected." : "Drawing selected.");
+      report(object.kind === "image" ? mode === "edit" ? "Picture selected. Use Picture Format to edit it." : "Picture selected." : "Drawing selected.", false, "selection");
     }, () => controls.get("arrange:align")!.click(), () => mode === "edit", closeSelectionPane);
     root.append(selectionPane.element); updateToolbar(); selectionPane.focus();
   });
@@ -3815,7 +3977,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
         const rect = control.getBoundingClientRect(); popup.style.left = Math.max(8, Math.min(rect.left, innerWidth - 260)) + "px"; popup.style.top = rect.bottom + 4 + "px";
       });
       popup.addEventListener("toggle", () => {
-        const open = popup.matches(":popover-open"); control.setAttribute("aria-expanded", String(open)); if (!open && !root.activeElement) control.focus({ preventScroll: true });
+        const open = popup.matches(":popover-open"); control.setAttribute("aria-expanded", String(open)); if (!open && !root.activeElement && !activeDialog && document.activeElement === document.body) control.focus({ preventScroll: true });
         if (open) { const rect = popup.getBoundingClientRect(); popup.style.left = Math.max(8, Math.min(rect.left, innerWidth - rect.width - 8)) + "px"; popup.style.top = Math.max(8, Math.min(rect.top, innerHeight - rect.height - 8)) + "px"; popup.querySelector<HTMLElement>("button:not(:disabled):not([hidden]),select:not(:disabled):not([hidden])")?.focus(); }
       });
       popup.addEventListener("click", e => {
@@ -3879,7 +4041,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     ruler = createRuler(toolbar, () => doc?.displayCurrent ? panelDocument : undefined, () => activeView(), lifetime.signal, { selection: () => selection, enabled: () => mode === "edit" && !pending, tabs: () => controls.get("tabs")!.click(), apply: (command, document, snapshot) => event(async () => {
       if (panelDocument !== document || document.snapshot() !== snapshot) throw new Error("The document changed. Try the ruler adjustment again.");
       await result.execute(command);
-    }) });
+    }) }, options.ruler?.unit);
     const definitions = [
       { name: "File", groups: [{ label: "Document", rows: [["new", "open", "save"], ["pdf", "print"]] }] },
       { name: "Home", groups: [{ label: "Clipboard", rows: [["paste", "pasteOptions", "cut", "copy", "formatPainter"]] }, { label: "Font", rows: [["font", "size", "growFont", "shrinkFont", "changeCase", "clearFormatting"], ["bold", "italic", "underline", "strike", "subscript", "superscript", "textEffects", "highlight", "color", "fontDialog"]] }, { label: "Paragraph", rows: [["list", "multilevelList", "decreaseIndent", "increaseIndent", "sort"], ["alignment", "lineSpacing", "paragraphShading", "paragraphBorders", "formattingMarks", "paragraph"]] }, { label: "Styles", rows: [["styleGallery", "stylesPane"]] }, { label: "Editing", rows: [["find", "replace"], ["selectText"]] }, { label: "Voice", rows: [["dictate"]] }, { label: "Editor", rows: [["writing:rewrite"]] }, { label: "Commands", rows: [(options.commands ?? []).filter(command => !command.ribbon && !command.quickAccess).map(command => command.id)] }] },
@@ -3993,6 +4155,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
         finally { if (!disposed) for (const listener of toolListeners) listener(); }
       },
     },
+    get selectedImageId() { return disposed ? undefined : selectedImage; },
     get cellSelection() { return doc && selectedCells; },
     selectCells(value, scroll) {
       const document = requireDocument(), table = document.content.get(value.tableId);
@@ -4004,7 +4167,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       const cell = rows[0]!.cells.find(cell => cell.columnIndex === columnIndex)!, paragraph = cell.children.find((block): block is DocumentParagraph => block.kind === "paragraph") ?? document.content.within(cell).paragraphs().first();
       if (!paragraph) throw new RangeError("The selection has no editable paragraph.");
       const caret = { paragraphId: paragraph.id, offset: 0 }; selection = { start: caret, end: caret }; focus(scroll); selectedDrawing = undefined; selectedImage = undefined; cellAnchor = undefined;
-      selectedCells = { tableId: table.id, rowIndex, columnIndex, rowCount, columnCount }; outlineSelection(); updateToolbar(); report(`${rowCount} rows × ${columnCount} columns selected.`);
+      selectedCells = { tableId: table.id, rowIndex, columnIndex, rowCount, columnCount }; outlineSelection(); updateToolbar(); report(`${rowCount} rows × ${columnCount} columns selected.`, false, "selection");
     },
     get view() { return activeView(); },
     synchronize(load) {
@@ -4070,13 +4233,13 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
           signal.throwIfAborted();
           if (doc !== next) return;
           updateToolbar(); syncInput(); await reviewPanel?.refresh();
-          if (doc === next && !signal.aborted) report("Ready.");
+          if (doc === next && !signal.aborted) report("Ready.", false, "routine");
         }).catch(error => {
           if (!disposed && !signal.aborted) { report(error instanceof Error ? error.message : String(error), true); options.onError?.(error); }
           throw error;
         }).finally(() => {
           if (opening !== controller) return;
-          opening = undefined; progress.hidden = true; progress.textContent = "";
+          opening = undefined; progress.hidden = true; progress.textContent = ""; updateStatus();
           if (signal.aborted && !disposed) report("Opening cancelled.");
         });
       }
@@ -4085,7 +4248,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
           checkOperation(operation); signal.throwIfAborted();
           await mount(bytes, signal, operation?.operations);
           signal.throwIfAborted();
-          filename = name; clearHistory(undo); clearHistory(redo); journal?.clear(); formatting = {}; focus(operation?.scroll); report("Ready.");
+          filename = name; clearHistory(undo); clearHistory(redo); journal?.clear(); formatting = {}; focus(operation?.scroll); report("Ready.", false, "routine");
         } catch (error) { signal.throwIfAborted(); throw error; }
         finally { if (opening === controller) opening = undefined; }
       }, true, signal);
@@ -4098,7 +4261,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       if (operation?.signal?.aborted) { await restoreSnapshot(previous, operation.scroll); operation.signal.throwIfAborted(); }
       remember(undo, previous); clearHistory(redo); formatting = {}; focus(operation?.scroll); changed({ restored: true }); report("Document restored.");
     }); },
-    newDocument(operation) { return enqueue(async () => { checkOperation(operation); if (mode !== "edit") throw new Error("Creating a document requires editing mode."); const signal = operation?.signal ? AbortSignal.any([lifetime.signal, operation.signal]) : lifetime.signal; await mount(await newDocumentModel(signal), signal); filename = "document.docx"; clearHistory(undo); clearHistory(redo); formatting = {}; focus(operation?.scroll); report("Ready."); }); },
+    newDocument(operation) { return enqueue(async () => { checkOperation(operation); if (mode !== "edit") throw new Error("Creating a document requires editing mode."); const signal = operation?.signal ? AbortSignal.any([lifetime.signal, operation.signal]) : lifetime.signal; await mount(await newDocumentModel(signal), signal); filename = "document.docx"; clearHistory(undo); clearHistory(redo); formatting = {}; focus(operation?.scroll); report("Ready.", false, "routine"); }); },
     execute(command, update, operation) { return enqueue(async () => { checkOperation(operation); const target = command && "selection" in command ? command.selection ?? operation?.selection : operation?.selection; if (target) selection = target; if (operation?.selection) selectedCells = undefined; return apply(command, async () => { await update?.(); operation?.signal?.throwIfAborted(); }, operation?.scroll); }); },
     decideJournal(steps, revisions, accept, operation) { return enqueue(async () => {
       checkOperation(operation);
@@ -4178,7 +4341,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       if (formPanel) await formPanel.flush();
       return (await enqueue(async () => ({ result: requireDocument().pdf({ onFieldStatus: fieldNotice }) }))).result;
     },
-    dispose() { if (disposed) return; disposed = true; toolbarHost?.removeEventListener("keydown", toolbarKey); toolbarHost = null; toolListeners.clear(); cancelAnimationFrame(textFrame); opening?.abort(); outlineView?.dispose(); comparison?.dispose(); selectionPane?.dispose(); lifetime.abort(); toolbarSize.disconnect(); editorSize.disconnect(); continuousSize.disconnect(); clearTimeout(reflowTimer); stopDisplay?.(); canvas?.dispose(); doc?.dispose(); clearHistory(undo); clearHistory(redo); host.remove(); },
+    dispose() { if (disposed) return; disposed = true; activeDialog?.cancel(); toolbarHost?.removeEventListener("keydown", toolbarKey); toolbarHost = null; toolListeners.clear(); cancelAnimationFrame(textFrame); opening?.abort(); outlineView?.dispose(); comparison?.dispose(); selectionPane?.dispose(); lifetime.abort(); toolbarSize.disconnect(); editorSize.disconnect(); continuousSize.disconnect(); clearTimeout(reflowTimer); stopDisplay?.(); canvas?.dispose(); doc?.dispose(); clearHistory(undo); clearHistory(redo); host.remove(); },
   };
   if (options.review) {
     reviewPanel = createReviewPanel(root, {

@@ -2,11 +2,12 @@ import type { EditorDocument } from "./editor-model.js";
 import type { DocumentEdit, DocumentSelection, ParagraphPropertyPatch } from "@onodocs/sdk";
 import type { DocumentView } from "@onodocs/canvas";
 
-export function createRuler(parent: HTMLElement, current: () => EditorDocument | undefined, view: () => DocumentView | undefined, signal: AbortSignal, editing: Readonly<{ selection: () => DocumentSelection | undefined; enabled: () => boolean; tabs: () => void; apply: (command: DocumentEdit, document: EditorDocument, snapshot: ReturnType<EditorDocument["snapshot"]>) => Promise<void> }>) {
+export function createRuler(parent: HTMLElement, current: () => EditorDocument | undefined, view: () => DocumentView | undefined, signal: AbortSignal, editing: Readonly<{ selection: () => DocumentSelection | undefined; enabled: () => boolean; tabs: () => void; apply: (command: DocumentEdit, document: EditorDocument, snapshot: ReturnType<EditorDocument["snapshot"]>) => Promise<void> }>, unit = "cm") {
   const element = document.createElement("div"), scale = document.createElement("div"), units = document.createElement("select"), title = document.createElement("span");
   element.className = "page-ruler"; element.hidden = true; element.setAttribute("role", "group"); element.ariaLabel = "Page ruler";
-  units.ariaLabel = "Ruler units"; for (const [value, label] of [["cm", "cm"], ["in", "in"], ["pt", "pt"]]) units.add(new Option(label, value));
+  units.ariaLabel = "Ruler units"; for (const value of ["cm", "in", "pt"]) units.add(new Option(value, value, false, value === unit));
   scale.className = "ruler-scale"; scale.setAttribute("aria-hidden", "true"); title.className = "ruler-description"; title.textContent = "Measurements from the left page edge"; const markers = document.createElement("div"); markers.className = "ruler-markers"; element.append(scale, markers, title, units); parent.append(element);
+  element.part.add("ruler"); scale.part.add("ruler-scale"); markers.part.add("ruler-markers"); units.part.add("ruler-units");
   let frame = 0, previous = "", dragging = false, adjusting = false, restoreFocus: string | undefined;
   function update(): void {
     if (element.hidden || dragging) return;
@@ -21,6 +22,9 @@ export function createRuler(parent: HTMLElement, current: () => EditorDocument |
     const selectedFrame = frames.find(value => text && value.pageIndex === text.pageIndex && text.bounds.y >= value.bounds.y - 1 && text.bounds.y < value.bounds.y + value.bounds.height) ?? frames.find(fragment => fragment.pageIndex === first);
     const page = document.pageSequence.get(first)!, start = canvas.toClient(first, { x: 0, y: 0 }), end = canvas.toClient(first, { x: page.size.width, y: 0 }), width = end.x - start.x;
     scale.style.left = `${start.x - element.getBoundingClientRect().left}px`; scale.style.width = `${width}px`;
+    const margins = document.geometry.pageMargins(first);
+    scale.style.setProperty("--onodocs-ruler-left", `${margins.left.position / page.size.width * 100}%`);
+    scale.style.setProperty("--onodocs-ruler-right", `${margins.right.position / page.size.width * 100}%`);
     markers.style.left = scale.style.left; markers.style.width = scale.style.width;
     const focused = markers.contains(element.getRootNode() instanceof ShadowRoot ? (element.getRootNode() as ShadowRoot).activeElement : window.document.activeElement) ? markers.querySelector(":focus")?.getAttribute("data-marker") : undefined;
     markers.replaceChildren(); markers.onclick = null; adjusting = false;
@@ -33,6 +37,7 @@ export function createRuler(parent: HTMLElement, current: () => EditorDocument |
       const special = (delta: number) => delta >= 0 ? { firstLine: delta, hanging: null } : { firstLine: null, hanging: -delta };
       function marker(name: string, label: string, value: number, position: number, minimum: number, maximum: number, commit: (value: number, remove: boolean) => Promise<void>, convert: (x: number) => number, removable = false): void {
         const button = window.document.createElement("button"); button.type = "button"; button.className = "ruler-marker"; button.dataset.marker = name; button.setAttribute("role", "slider"); button.ariaLabel = label; button.setAttribute("aria-valuemin", String(minimum)); button.setAttribute("aria-valuemax", String(maximum)); button.setAttribute("aria-valuenow", String(value)); button.setAttribute("aria-valuetext", `${value.toFixed(1)} points`); button.title = `${label}: ${value.toFixed(1)} pt. Drag or use arrow keys${removable ? "; Delete removes" : ""}.`; button.style.left = `${position / pageWidth * 100}%`;
+        button.part.add("ruler-marker", name.startsWith("tab-") ? "ruler-tab" : `ruler-${name}`);
         const adjust = (value: number, remove: boolean) => {
           if (adjusting) return;
           adjusting = true; void commit(value, remove).finally(() => { restoreFocus = name; schedule(); });
@@ -72,7 +77,7 @@ export function createRuler(parent: HTMLElement, current: () => EditorDocument |
       const stops = properties.tabStops ?? [];
       for (const [index, stop] of stops.entries()) if (stop.alignment !== "clear") marker(`tab-${index}`, `${stop.alignment} tab stop`, stop.position, physical(stop.position), -area, area, (position, remove) => { const tabs = new Map(stops.map(value => [Math.round(value.position * 20), value])); tabs.set(Math.round(stop.position * 20), { position: stop.position, alignment: "clear" }); if (!remove) tabs.set(Math.round(position * 20), { ...stop, position }); return patch({ tabStops: [...tabs.values()] }); }, logical, true);
       markers.onclick = event => { if (event.target !== markers) return; const position = Math.round(logical((event.clientX - markers.getBoundingClientRect().left) / width * pageWidth) * 2) / 2; if (position < 0 || position > area) return; void patch({ tabStops: [...stops.filter(stop => Math.round(stop.position * 20) !== Math.round(position * 20)), { position, alignment: "left" }] }).finally(schedule); };
-      const margins = document.geometry.pageMargins(first), sectionParagraph = document.content.paragraphs().all().find(paragraph => paragraph.sectionIndex === margins.sectionIndex);
+      const sectionParagraph = paragraph.sectionIndex === margins.sectionIndex ? paragraph : document.content.paragraphs().all().find(paragraph => paragraph.sectionIndex === margins.sectionIndex);
       if (sectionParagraph) {
         const marginSelection = { start: sectionParagraph.selection.start, end: sectionParagraph.selection.start };
         const left = margins.left.position / 20, right = margins.right.position / 20, leftValue = margins.left.value / 20, rightValue = margins.right.value / 20;
@@ -89,12 +94,13 @@ export function createRuler(parent: HTMLElement, current: () => EditorDocument |
     for (let index = 0; index * step <= page.size.width / perUnit; index++) {
       const value = index * step, tick = window.document.createElement("span"), major = Math.abs(value / labelStep - Math.round(value / labelStep)) < 0.001;
       tick.className = major ? "ruler-tick major" : "ruler-tick"; tick.style.left = `${value * perUnit / page.size.width * 100}%`;
-      if (major) { const label = window.document.createElement("span"); label.textContent = String(value); tick.append(label); } scale.append(tick);
+      tick.part.add("ruler-tick");
+      if (major) { tick.part.add("ruler-tick-major"); const label = window.document.createElement("span"); label.part.add("ruler-label"); label.textContent = String(value); tick.append(label); } scale.append(tick);
     }
   }
   function schedule(): void { if (!frame && !element.hidden) frame = requestAnimationFrame(() => { frame = 0; update(); }); }
   units.addEventListener("change", update, { signal }); window.addEventListener("scroll", schedule, { capture: true, passive: true, signal }); window.addEventListener("resize", schedule, { signal });
-  const observer = new ResizeObserver(schedule); observer.observe(parent);
-  signal.addEventListener("abort", () => { observer.disconnect(); cancelAnimationFrame(frame); element.remove(); }, { once: true });
-  return { element, update: schedule, setVisible(visible: boolean) { element.hidden = !visible; previous = ""; schedule(); } };
+  parent.getRootNode().addEventListener("scroll", schedule, { capture: true, passive: true, signal });
+  signal.addEventListener("abort", () => { cancelAnimationFrame(frame); element.remove(); }, { once: true });
+  return { element, update: schedule, setVisible(visible: boolean) { element.hidden = !visible; schedule(); } };
 }
