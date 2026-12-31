@@ -196,7 +196,12 @@ export interface WordEditor {
   pdf(): Promise<Uint8Array<ArrayBuffer>>;
   dispose(): void;
 }
-interface Snapshot {
+interface HistoryContext {
+  readonly mode: EditorMode;
+  fromFind: boolean;
+}
+
+interface Snapshot extends Readonly<HistoryContext> {
   readonly document: BrowserDocument;
   readonly state: BrowserDocumentState;
   readonly imageId: string | undefined;
@@ -204,7 +209,6 @@ interface Snapshot {
   readonly ribbon: string;
   readonly cells: EditorCellSelection | undefined;
   readonly restoreState: (() => void) | undefined;
-  readonly mode: EditorMode;
   readonly content: ReturnType<BrowserDocument["snapshot"]>;
   readonly selection: DocumentSelection;
   readonly formatting: TextFormatting;
@@ -443,7 +447,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
   toolbarSize.observe(toolbar); toolbarSize.observe(preview);
   const lifetime = new AbortController(), undo: Snapshot[] = [], redo: Snapshot[] = [], controls = new Map<string, HTMLButtonElement | HTMLInputElement | HTMLSelectElement>();
   const historyStates = new Set<BrowserDocumentState>();
-  let journal: JournalHistory<EditorMode> | undefined;
+  let journal: JournalHistory<HistoryContext> | undefined;
   const stateDocuments = new Map<BrowserDocumentState, BrowserDocument>();
   const retainedDocuments = new Map<BrowserDocument, number>();
   let createdStates: BrowserDocumentState[] = [];
@@ -490,6 +494,10 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     deferredScroll = doc.displayCurrent ? undefined : scroll;
     if (doc.displayCurrent) activeView()?.setSelection(selection, scroll);
   }
+  function sameSelection(a: DocumentSelection | undefined, b: DocumentSelection | undefined): boolean {
+    return a === b || !!a && !!b && a.start.paragraphId === b.start.paragraphId && a.start.offset === b.start.offset &&
+      a.end.paragraphId === b.end.paragraphId && a.end.offset === b.end.offset;
+  }
   function selectionChanged(next: DocumentSelection | undefined): void {
     if (pending && !navigating || composing || objectDrag) return;
     if (next && doc && !doc.displayCurrent) {
@@ -497,7 +505,11 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       if (!next) return;
       deferredScroll = false;
     }
-    if (JSON.stringify(next) === JSON.stringify(selection)) return;
+    if (sameSelection(next, selection)) {
+      // A long press focuses the view and reselects the same word, but scrolling can still cancel the touch.
+      if (findTouch && navigationMatch && root.activeElement === activeView()?.element) findTouch.reselected = navigationMatch;
+      return;
+    }
     formatting = {}; typedWord = editedLink = undefined; selectedCells = undefined; selectedDrawing = undefined; selectedImage = undefined;
     selection = next; syncInput(); outlineSelection(); updateToolbar();
   }
@@ -553,6 +565,8 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
   let painterSample: typeof painter;
   let outlineView: ReturnType<typeof createOutline> | undefined;
   let navigationPane: ReturnType<typeof createNavigationPane> | undefined;
+  let navigationMatch: DocumentSelection | undefined;
+  let findTouch: { pointerId: number; reselected?: DocumentSelection } | undefined;
   let stylePane: HTMLElement | undefined, styleFilter: HTMLInputElement | undefined, styleList: HTMLElement | undefined;
   let styleSnapshot: ReturnType<BrowserDocument["snapshot"]> | undefined;
   let documentStyles: readonly DocumentParagraphStyle[] = [], styleChoices: readonly DocumentParagraphStyle[] = [];
@@ -656,14 +670,18 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       commit(previous: Snapshot, joins = false) { if (!joins || !undo.length) remember(undo, previous); clearHistory(redo); },
     };
     const { JournalHistory, JournalTransaction } = await import("@onodocs/sdk/collaboration");
-    journal ??= new JournalHistory<EditorMode>();
+    const stack = journal ??= new JournalHistory<HistoryContext>();
     const action = new JournalTransaction(document, selection, options.journalAllocation?.());
     return {
       operations: action.operations,
       edit: action.edit.bind(action),
       review: action.review.bind(action),
       insert: action.insert.bind(action),
-      commit(previous: Snapshot, joins = false) { journal!.record(action, previous.mode, joins); },
+      commit({ mode, fromFind }: Snapshot, joins = false) {
+        // JournalHistory groups typing by context identity and keeps the first selection.
+        const prior = joins ? stack.peek("undo")?.mode : undefined;
+        stack.record(action, prior?.mode === mode ? prior : { mode, fromFind }, joins);
+      },
     };
   }
   function changed(details: Omit<EditorChange, "revision">): void {
@@ -681,6 +699,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
   }
   async function event(action: () => Promise<unknown>): Promise<void> { try { await action(); } catch (error) { if (!disposed && !(error instanceof DOMException && error.name === "AbortError")) report(error instanceof Error ? error.message : String(error), true); } finally { if (!disposed && mobileToolsOpen && !root.activeElement) mobileCategory.focus({ preventScroll: true }); } }
   function syncInput(): void {
+    if (navigationMatch && !sameSelection(selection, navigationMatch)) navigationMatch = undefined;
     if (!doc || !selection || composing) return;
     const values = selectedParagraphs(doc.content, selection);
     if (!values.length) return;
@@ -694,7 +713,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
   function selectInput(): void {
     if (pending || composing || !selection || !inputParagraphs.length || input.value !== inputText || input.selectionStart === inputStart && input.selectionEnd === inputEnd) return;
     const position = (offset: number) => { const p = inputParagraphs.find(p => offset <= p.start + p.length) ?? inputParagraphs.at(-1)!; return { paragraphId: p.id, offset: Math.min(p.length, Math.max(0, offset - p.start)) }; };
-    inputStart = input.selectionStart; inputEnd = input.selectionEnd; typedWord = undefined;
+    inputStart = input.selectionStart; inputEnd = input.selectionEnd; typedWord = undefined; navigationMatch = undefined;
     selection = { start: position(inputStart), end: position(inputEnd) }; formatting = {}; selectedDrawing = undefined; selectedImage = undefined; selectedCells = undefined;
     displaySelection(true); outlineSelection(); updateToolbar();
   }
@@ -798,7 +817,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       control.disabled = !doc && !["open", "new"].includes(name) || mode !== "edit" && !["open", "save", "pdf", "print", "find", "mode", "formattingMarks", "merge:highlight", "view:gridlines", "zoom", "zoomOut", "zoomIn", "zoomReset", "zoomWidth", "zoomPage", "navigationPane", "selectionPane", "bookmark", "wordCount", "readAloud", "accessibility", "protect", "note:show", "note:return", "note:nextFootnote", "note:nextEndnote"].includes(name) && !reviewControl && !name.startsWith("view:");
       if (name === "view:read" && !allowedModes.includes("view")) control.disabled = true;
       if (name === "undo" || name === "redo") {
-        const entry = journal ? journal.peek(name) : (name === "undo" ? undo : redo).at(-1);
+        const entry = journal ? journal.peek(name)?.mode : (name === "undo" ? undo : redo).at(-1);
         control.disabled = !entry || mode === "view" || mode !== "edit" && entry.mode !== mode;
       }
       if (["pageBreak", "blankPage", "breaks"].includes(name)) control.disabled ||= !!inTable || paragraph?.kind !== "paragraph" || paragraph.story !== "body";
@@ -908,14 +927,17 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
   function styleFont(format: TextFormatting | undefined): string | undefined {
     return (format?.fontTheme ? doc?.content.first()?.theme?.fonts?.[format.fontTheme === "major" ? "heading" : "body"] : undefined) ?? format?.fontFamily ?? undefined;
   }
+  function historyContext(): HistoryContext {
+    return { mode, fromFind: !!navigationMatch && sameSelection(selection, navigationMatch) };
+  }
   async function snapshot(): Promise<Snapshot> {
-    const range = requireSelection(), owner = requireDocument(), content = owner.snapshot();
+    const range = requireSelection(), owner = requireDocument(), content = owner.snapshot(), context = historyContext();
     const state = await owner.captureState({ retainLayout: false });
     createdStates.push(state);
     stateDocuments.set(state, owner);
     retainedDocuments.set(owner, (retainedDocuments.get(owner) ?? 0) + 1);
     return {
-      document: owner, state, mode, ribbon: activeRibbon,
+      document: owner, state, ...context, ribbon: activeRibbon,
       drawingId: selectedDrawing, imageId: selectedImage,
       cells: selectedCells, restoreState: options.captureHistory?.(),
       content,
@@ -1016,10 +1038,11 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
   }
   async function synchronizeJournal(next: EditorSynchronization, update: NonNullable<EditorSynchronization["journal"]>, checkpoint?: BrowserDocument) {
     const sdk = await import("@onodocs/sdk/collaboration");
-    journal ??= new sdk.JournalHistory<EditorMode>();
+    journal ??= new sdk.JournalHistory<HistoryContext>();
     const active = requireDocument();
     const caret = selection && sdk.mapJournalSelection(selection, point =>
       ({ ...point, paragraphId: sdk.journalAddress(active.snapshot(), point.paragraphId) }));
+    const { fromFind } = historyContext();
     const reading = readOnlyDisplay(), displayed = active.snapshot();
     const target = checkpoint ?? (next.checkpoint ? await prepare(await decodeSnapshot(next.checkpoint, { signal: lifetime.signal }), lifetime.signal) : active);
     const rollback = target === active ? await active.captureState({ retainLayout: false }) : undefined;
@@ -1042,6 +1065,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       if (target !== active) await present(target);
       else { resetDocumentSelection(); formPanel?.refresh(); }
       selection = (reading ? displayedSelection(displayed, target.snapshot(), selection) : restored) ?? target.content.paragraphs(0, 1).first()?.selection;
+      if (!reading) navigationMatch = fromFind ? restored : undefined;
       await update.complete(result.operations);
       result.commit();
     } catch (error) {
@@ -1584,11 +1608,12 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       await present(entry.document);
     } else { formPanel?.refresh(); await reviewPanel?.refresh(); }
     selection = reviewSelection(entry.content, entry.document.snapshot(), entry.selection);
+    navigationMatch = entry.fromFind ? selection : undefined;
     formatting = entry.formatting; entry.restoreState?.(); focus(scroll, restoreFocus); selectedCells = entry.cells; cellAnchor = undefined; selectedDrawing = entry.drawingId; selectedImage = entry.imageId; outlineSelection();
   }
   async function history(direction: "undo" | "redo", signal?: AbortSignal, scroll = true): Promise<void> {
     if (journal) {
-      const entry = journal.peek(direction);
+      const entry = journal.peek(direction)?.mode;
       if (!entry) return;
       if (mode === "view" || mode !== "edit" && entry.mode !== mode) throw new Error("This history operation is unavailable in the current mode.");
       const document = requireDocument(), previous = await snapshot(), reading = readOnlyDisplay();
@@ -1599,6 +1624,9 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       if (!result) return;
       resetDocumentSelection();
       selection = (reading ? displayedSelection(previous.content, document.content, previous.selection) : result.selection) ?? document.content.paragraphs(0, 1).first()?.selection;
+      if (!reading) navigationMatch = entry.fromFind ? result.selection : undefined;
+      // The inverse entry keeps this context but bookmarks the selection we just left.
+      entry.fromFind = !reading && previous.fromFind;
       formatting = {}; focus(scroll); updateToolbar();
       changed({ history: direction, operations: result.operations });
       await reviewPanel?.refresh();
@@ -1686,7 +1714,13 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     const { table, row, cell } = selectedTable();
     return { tableId: table.id, rowIndex: table.rows.indexOf(row), columnIndex: cell.columnIndex, rowCount: 1, columnCount: 1 };
   }
+  function requiresReference({ review }: NativeClipboard["fragment"]) {
+    if (!review || !options.onTransaction) return false;
+    const actor = options.review?.identity().author;
+    return [...review.comments, ...review.insertions].some(item => item.identity.author !== actor);
+  }
   async function pasteFragment(fragment: NativeClipboard["fragment"]) {
+    if (requiresReference(fragment)) throw new Error("Pasting another author's reviews requires a verified source document.");
     const destination = clipboardTarget(fragment.nodes.length === 1 && fragment.nodes[0]!.kind === "table");
     if (!("tableId" in destination)) return pasteText(destination, fragment);
     const edit = fragmentEdit(requireDocument(), destination, fragment);
@@ -1694,8 +1728,11 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     await apply(edit);
     result.selectCells(last.kind === "table" && last.action === "pasteCells" ? { ...destination, rowCount: last.content.rows, columnCount: last.content.columns } : destination);
   }
-  async function pasteText(range: DocumentSelection, content: Parameters<Awaited<ReturnType<typeof transaction>>["insert"]>[1]) {
+  async function checkPasteTracking() {
     if (options.review && (await requireDocument().readReview()).tracking) throw new Error("Stop tracking before changing document structure.");
+  }
+  async function pasteText(range: DocumentSelection, content: Parameters<Awaited<ReturnType<typeof transaction>>["insert"]>[1]) {
+    await checkPasteTracking();
     await apply(undefined, async actions => {
       const caret = await actions.insert(range, content);
       resetDocumentSelection(); formatting = {};
@@ -1704,19 +1741,20 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
   }
   async function pasteReference(host: NonNullable<typeof options.clipboard>, value: string) {
     editable();
+    await checkPasteTracking();
     const reference: CopyReference = JSON.parse(decodeURIComponent(value));
     const sdk = await import("@onodocs/sdk/collaboration");
     const doc = requireDocument(), target = host.copySelection(doc, clipboardTarget("cells" in reference));
-    const action = new sdk.JournalTransaction(doc, selection, options.journalAllocation?.());
+    const action = new sdk.JournalTransaction(doc, selection, options.journalAllocation?.()), context = historyContext();
     const end = requireSelection().end;
     const suffix = "range" in target ? doc.content.get(end.paragraphId)!.text.length - end.offset : 0;
     await host.paste(reference, target, async steps => {
       await action.apply(steps);
-      journal ??= new sdk.JournalHistory<EditorMode>();
-      journal.record(action, mode);
+      journal ??= new sdk.JournalHistory<HistoryContext>();
+      journal.record(action, context);
       resetDocumentSelection();
-      const step = steps.at(-1);
-      if (step?.kind === "spliceChildren" && step.insert.length) {
+      const step = steps.slice().reverse().find(item => item.kind === "spliceChildren");
+      if (step?.insert.length) {
         const last = step.insert.at(-1)!;
         const item = sdk.journalElement(doc.snapshot(), last.id);
         const paragraph = item.kind === "paragraph" ? item : doc.content.within(item).paragraphs().all().at(-1);
@@ -1730,9 +1768,12 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     if (action.operations.length) changed({ operations: action.operations });
   }
   async function pasteContent(clipboard: { html: string; text: string; image?: Blob }): Promise<void> {
-    if (localClipboard && clipboard.html.includes(`data-onodocs-fragment="${localClipboard.key}"`)) return pasteFragment(localClipboard.fragment);
+    const fragment = localClipboard && clipboard.html.includes(`data-onodocs-fragment="${localClipboard.key}"`) ? localClipboard.fragment : undefined;
+    if (fragment && !fragment.review) return pasteFragment(fragment);
     const token = options.clipboard && /data-onodocs-reference="([^"]*)"/.exec(clipboard.html);
-    if (token && options.clipboard) return pasteReference(options.clipboard, token[1]!);
+    if (token && options.clipboard && (!fragment || !options.onTransaction || requiresReference(fragment)))
+      return pasteReference(options.clipboard, token[1]!);
+    if (fragment) return pasteFragment(fragment);
     const paragraph = requireDocument().content.get(requireSelection().start.paragraphId), inTable = paragraph && requireDocument().content.within(paragraph).closest("table").first();
     const destination = {
       headingStyle: (level: number) => requireDocument().paragraphStyles().all().find(style => style.headingLevel === level && /^heading \d$/i.test(style.name))?.id ?? `Heading${level}`,
@@ -1796,6 +1837,13 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     catch (error) {
       if (error instanceof RangeError && !drawingId && kind === "copy") return content;
       throw error;
+    }
+    if (kind === "cut" && fragment.review) {
+      if (requiresReference(fragment)) throw new Error("Copy instead of cutting another author's reviews in a shared document.");
+      for (const { identity: { author, date } } of [...fragment.review.comments, ...fragment.review.insertions]) {
+        if (!author?.trim() || !/^\d{4}-\d{2}-\d{2}(?:$|T)/.test(date) || !Number.isFinite(Date.parse(date)))
+          throw new Error("Cannot cut a review without an author and a valid date.");
+      }
     }
     const host = options.clipboard, source = !drawingId && kind === "copy" && host?.source();
     const reference = source && host ? ` data-onodocs-reference="${encodeURIComponent(JSON.stringify({ ...source, ...host.copySelection(document, target) }))}"` : "";
@@ -1936,7 +1984,21 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       } else if (!e.shiftKey) { e.preventDefault(); event(() => enqueue(() => replace("\t", false))); }
     }
   });
-  for (const surface of [preview, splitPages]) surface.addEventListener("pointerdown", () => setMobileTools(false), { capture: true });
+  for (const surface of [preview, splitPages]) {
+    surface.addEventListener("pointerdown", e => {
+      if (e.isPrimary) findTouch = navigationMatch && e.pointerType === "touch" ? { pointerId: e.pointerId } : undefined;
+      setMobileTools(false);
+    }, { capture: true });
+    for (const type of ["pointerup", "pointercancel", "lostpointercapture"] as const) surface.addEventListener(type, e => {
+      if (findTouch?.pointerId !== e.pointerId) return;
+      if (type === "pointerup" && findTouch.reselected === navigationMatch) navigationMatch = undefined;
+      findTouch = undefined;
+    }, { capture: true });
+    surface.addEventListener("keydown", e => {
+      if (e.target !== input && e.target !== activeView()?.element) return;
+      if (!e.isComposing && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") navigationMatch = undefined;
+    });
+  }
   input.addEventListener("focus", () => setMobileTools(false));
   host.addEventListener("keydown", e => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f" && !e.altKey && doc) { e.preventDefault(); event(() => openNavigation(true)); return; }
@@ -2164,7 +2226,8 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       const stored = localStorage.getItem(key);
       if (stored) {
         const value: unknown = JSON.parse(stored, fragmentJSON.reviver);
-        if (!Array.isArray(value) || !value.every(item => item && Array.isArray(item.fragment?.nodes) && ["id", "name", "category", "text"].every(property => typeof item[property] === "string"))) throw new Error("The saved Quick Parts library is unreadable.");
+        if (!Array.isArray(value) || !value.every(item => item && Array.isArray(item.fragment?.nodes) &&
+            !("review" in item.fragment) && ["id", "name", "category", "text"].every(property => typeof item[property] === "string"))) throw new Error("The saved Quick Parts library is unreadable.");
         quickParts = value as QuickPart[];
       } else quickParts = [];
     }
@@ -2172,7 +2235,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     showQuickParts(root, quickParts, parts => { if (key !== false) localStorage.setItem(key, JSON.stringify(parts, fragmentJSON.replacer)); quickParts = parts; }, () => enqueue(async () => {
       if (requireDocument().snapshot() !== snapshot) throw new Error("The document changed. Close Quick Parts and select the content again.");
       const drawingId = selectedImage ?? selectedDrawing;
-      const fragment = copyFragment(requireDocument(), drawingId ? { drawingId } : clipboardTarget());
+      const { review: _review, ...fragment } = copyFragment(requireDocument(), drawingId ? { drawingId } : clipboardTarget());
       function preview(nodes: typeof fragment.nodes): string {
         return nodes.map(node => node.children ? preview(node.children) :
           node.runs?.map(run => run.text || run.visual?.description || "").join("")).join("\n");
@@ -2297,6 +2360,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     const id = create ? `Style${Date.now().toString(36)}` : current?.id;
     const { styleId: _, ...paragraphProperties } = paragraph?.kind === "paragraph" ? paragraph.properties.effective : {};
     if (!id) throw new Error("Apply a named paragraph style before modifying it.");
+    const heading = String(current?.headingLevel ?? 0);
     return form(create ? "Create style" : "Modify style", [
       { name: "name", label: "Name", value: create ? "New style" : styleName(current!) },
       { name: "base", label: "Based on", value: create ? currentId ?? "" : "keep", choices: [...(!create ? [{ value: "keep", label: "Keep current inheritance" }] : []), { value: "", label: "No parent style" }, ...styleChoices.filter(style => style.id !== id).map(style => ({ value: style.id, label: styleName(style) }))] },
@@ -2304,11 +2368,11 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       { name: "size", label: "Font size", type: "number", min: "0.5", step: "0.5", value: String(format.fontSize ?? 11) },
       { name: "emphasis", label: "Font style", value: format.bold && format.italic ? "both" : format.bold ? "bold" : format.italic ? "italic" : "regular", choices: [{ value: "regular", label: "Regular" }, { value: "bold", label: "Bold" }, { value: "italic", label: "Italic" }, { value: "both", label: "Bold italic" }] },
       { name: "color", label: "Text color", type: "color", value: (format.colorTheme ? requireDocument().content.first()?.theme?.colors?.[format.colorTheme] : undefined) ?? format.color ?? "#000000" },
-      { name: "heading", label: "Outline level", value: String(current?.headingLevel ?? 0), choices: [{ value: "0", label: "Body text" }, ...Array.from({ length: 9 }, (_, index) => ({ value: String(index + 1), label: `Heading ${index + 1}` }))] },
+      { name: "heading", label: "Outline level", value: heading, choices: [{ value: "0", label: "Body text" }, ...Array.from({ length: 9 }, (_, index) => ({ value: String(index + 1), label: `Heading ${index + 1}` }))] },
       { name: "alignment", label: "Alignment", value: current?.paragraph?.alignment ?? paragraphProperties.alignment ?? "left", choices: [{ value: "left", label: "Left" }, { value: "center", label: "Center" }, { value: "right", label: "Right" }, { value: "both", label: "Justify" }, { value: "start", label: "Leading edge" }, { value: "end", label: "Trailing edge" }, { value: "distribute", label: "Distributed" }] },
       { name: "before", label: "Space before (points)", type: "number", min: "0", step: "0.5", value: String(current?.paragraph?.spacingBefore ?? paragraphProperties.spacingBefore ?? 0) },
       { name: "after", label: "Space after (points)", type: "number", min: "0", step: "0.5", value: String(current?.paragraph?.spacingAfter ?? paragraphProperties.spacingAfter ?? 0) }
-    ], values => result.execute({ kind: "paragraphStyle", action: create ? "create" : "update", styleId: id, name: !create && values.name === styleName(current!) ? current!.name : values.name!, ...(values.base === "keep" ? {} : { basedOn: values.base || null }), headingLevel: Number(values.heading) || null, paragraph: { ...(create ? paragraphProperties : {}), alignment: values.alignment as "left" | "center" | "right" | "both" | "start" | "end" | "distribute", spacingBefore: Number(values.before), spacingAfter: Number(values.after), spacingBeforeAuto: false, spacingAfterAuto: false, spacingBeforeLines: null, spacingAfterLines: null }, formatting: { ...(create ? format : {}), fontTheme: null, colorTheme: null, fontFamily: values.font!, fontSize: Number(values.size), bold: ["bold", "both"].includes(values.emphasis!), italic: ["italic", "both"].includes(values.emphasis!), color: values.color! } }), undefined, form => form.classList.add("style-edit-form"));
+    ], values => result.execute({ kind: "paragraphStyle", action: create ? "create" : "update", styleId: id, name: !create && values.name === styleName(current!) ? current!.name : values.name!, ...(values.base === "keep" ? {} : { basedOn: values.base || null }), ...(create || values.heading !== heading || values.base !== "keep" && heading === "0" ? { headingLevel: Number(values.heading) || null } : {}), paragraph: { ...(create ? paragraphProperties : {}), alignment: values.alignment as "left" | "center" | "right" | "both" | "start" | "end" | "distribute", spacingBefore: Number(values.before), spacingAfter: Number(values.after), spacingBeforeAuto: false, spacingAfterAuto: false, spacingBeforeLines: null, spacingAfterLines: null }, formatting: { ...(create ? format : {}), fontTheme: null, colorTheme: null, fontFamily: values.font!, fontSize: Number(values.size), bold: ["bold", "both"].includes(values.emphasis!), italic: ["italic", "both"].includes(values.emphasis!), color: values.color! } }), undefined, form => form.classList.add("style-edit-form"));
   }
   function themePreview(form: HTMLFormElement, theme: typeof documentThemes[number]): void {
     let preview = form.querySelector<HTMLElement>(".theme-preview");
@@ -3832,16 +3896,25 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
     root.append(selectionPane.element); updateToolbar(); selectionPane.focus();
   });
   function closeNavigation(): void { navigationPane?.element.remove(); navigationPane = undefined; host.removeAttribute("data-navigation-pane"); updateToolbar(); focus(); }
+  function selectNavigationMatch(match: DocumentSelection | undefined): void {
+    if (match || navigationMatch) typedWord = undefined;
+    if (match) { result.select(match); navigationMatch = match; return; }
+    const previous = navigationMatch;
+    navigationMatch = undefined;
+    if (!selection || !sameSelection(selection, previous)) return;
+    selection = { start: selection.end, end: selection.end };
+    displaySelection(false); syncInput(); updateToolbar();
+  }
   async function openNavigation(search = false): Promise<void> {
     if (outlineView) closeOutline();
     reviewPanel?.hide();
     if (!navigationPane) {
       selectionPane?.dispose(); selectionPane = undefined;
       stylePane?.remove(); stylePane = undefined; styleList = undefined; styleFilter = undefined; host.removeAttribute("data-styles-pane");
-      navigationPane = createNavigationPane(panel, () => activeView(), range => result.select(range), closeNavigation);
+      navigationPane = createNavigationPane(panel, activeView, result.select, selectNavigationMatch, closeNavigation);
       root.append(navigationPane.element); host.setAttribute("data-navigation-pane", ""); updateToolbar();
     }
-    if (search) navigationPane.focusSearch();
+    if (search) { setMobileTools(false); navigationPane.focusSearch(); }
   }
   button("find", "Find", () => openNavigation(true));
   button("navigationPane", "Navigation pane", async () => { if (navigationPane) closeNavigation(); else await openNavigation(); });
@@ -4277,8 +4350,8 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
         await restoreSnapshot(previous, operation?.scroll);
         throw error;
       }
-      journal ??= new sdk.JournalHistory<EditorMode>();
-      journal.record(action, mode);
+      journal ??= new sdk.JournalHistory<HistoryContext>();
+      journal.record(action, { mode: previous.mode, fromFind: previous.fromFind });
       resetDocumentSelection();
       selection = survivingParagraph(previous, requireDocument().content)?.selection;
       focus(operation?.scroll); updateToolbar();
@@ -4303,7 +4376,7 @@ input[data-command="zoom"]::-webkit-inner-spin-button{opacity:1}
       actions.commit(previous); focus(operation?.scroll); updateToolbar(); changed({ review: command, ...(options.onTransaction && { operations: actions.operations }) }); await reviewPanel?.refresh();
       return change;
     }); },
-    select(range, scroll) { requireDocument(); selectedCells = undefined; selectedDrawing = undefined; selectedImage = undefined; selection = range; focus(scroll); outlineSelection(); updateToolbar(); },
+    select(range, scroll) { requireDocument(); navigationMatch = undefined; selectedCells = undefined; selectedDrawing = undefined; selectedImage = undefined; selection = range; focus(scroll); outlineSelection(); updateToolbar(); },
     find(text) {
       if (!text) return [];
       const active = requireDocument();

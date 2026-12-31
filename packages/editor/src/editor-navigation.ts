@@ -3,7 +3,10 @@ import type { EditorDocument } from "./editor-model.js";
 import type { DocumentSelection, DocumentTextRange } from "@onodocs/sdk";
 import type { DocumentView } from "@onodocs/canvas";
 
-export function createNavigationPane(current: () => EditorDocument, view: () => DocumentView | undefined, select: (selection: DocumentSelection) => void, close: () => void) {
+export function createNavigationPane(
+  current: () => EditorDocument, view: () => DocumentView | undefined, select: (selection: DocumentSelection) => void,
+  selectMatch: (selection: DocumentSelection | undefined) => void, close: () => void
+) {
   function icon(name: string): string {
     return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${editorIcons[name]}</svg>`;
   }
@@ -31,7 +34,7 @@ export function createNavigationPane(current: () => EditorDocument, view: () => 
     button.type = "button"; button.innerHTML = icon(symbol); button.setAttribute("aria-label", label);
     button.addEventListener("click", () => move(direction));
   }
-  const caseLabel = document.createElement("label"), matchCase = document.createElement("input"); matchCase.type = "checkbox"; caseLabel.className = "navigation-case"; caseLabel.append(matchCase, "Match case"); matchCase.addEventListener("change", () => { active = "Results"; render(); });
+  const caseLabel = document.createElement("label"), matchCase = document.createElement("input"); matchCase.type = "checkbox"; caseLabel.className = "navigation-case"; caseLabel.append(matchCase, "Match case");
   arrows.append(count, previous, next); element.append(header, field, caseLabel, tabs, arrows, content);
   function updateCount(): void {
     const total = `${matches.length} ${matches.length === 1 ? "result" : "results"}`;
@@ -43,7 +46,8 @@ export function createNavigationPane(current: () => EditorDocument, view: () => 
     choose((from + direction + matches.length) % matches.length);
   }
   function choose(index: number): void {
-    const match = matches[index]; if (!match) return; selected = index; select(match.selection);
+    const match = matches[index]; if (!match) return;
+    selected = index; selectMatch(match.selection);
     updateCount();
     for (const [at, button] of [...content.querySelectorAll("button")].entries()) button.setAttribute("aria-current", String(at === index));
   }
@@ -67,8 +71,18 @@ export function createNavigationPane(current: () => EditorDocument, view: () => 
     }
     if (!content.children.length) { const empty = document.createElement("p"); empty.textContent = active === "Headings" ? "Apply a heading style to create document navigation." : active === "Results" && search.value ? "No matches." : ""; content.append(empty); }
   }
-  search.addEventListener("input", () => { active = "Results"; render(); });
+  function queryChanged(): void {
+    active = "Results"; render();
+    if (!matches.length) selectMatch(undefined);
+  }
+  search.addEventListener("input", queryChanged);
+  matchCase.addEventListener("change", queryChanged);
   search.addEventListener("keydown", event => { if (event.key === "Enter") { event.preventDefault(); move(event.shiftKey ? -1 : 1); search.focus(); } });
-  element.addEventListener("keydown", event => { if (event.key === "Escape") { event.preventDefault(); close(); } });
+  element.addEventListener("keydown", event => {
+    if (event.key !== "Escape") return;
+    event.preventDefault(); event.stopPropagation();
+    if (active === "Results" && !matches.length) selectMatch(undefined);
+    close();
+  });
   return { element, focusSearch() { active = "Results"; render(); search.focus(); search.select(); }, refresh() { const next = current().snapshot(); if (snapshot === next) return; snapshot = next; render(); } };
 }

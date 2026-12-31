@@ -76,7 +76,7 @@ export function defaultDesignCommands(styles: readonly DocumentParagraphStyle[],
   for (const source of design.styles) {
     const target = source.isDefault ? normal : styles.find(style => style.id === source.id);
     const { styleId: _, ...paragraph } = source.paragraph ?? {};
-    commands.push({ kind: "paragraphStyle", action: target ? "update" : "create", styleId: target?.id ?? source.id, name: target?.name ?? source.name, ...(source.headingLevel ? { headingLevel: source.headingLevel, basedOn: normal.id, next: normal.id } : {}), paragraph, formatting: source.formatting ?? {} });
+    commands.push({ kind: "paragraphStyle", action: target ? "update" : "create", styleId: target?.id ?? source.id, name: target?.name ?? source.name, ...(source.headingLevel && target !== normal ? { headingLevel: source.headingLevel, basedOn: normal.id, next: normal.id } : {}), paragraph, formatting: source.formatting ?? {} });
   }
   return commands;
 }
